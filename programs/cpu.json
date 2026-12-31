@@ -1,5 +1,5 @@
 // What your CPU understands. A byte is the command's code in the top bits
-// and, for some commands, a value in the bottom ones.
+// and, for some commands, a value in the bottom ones. "about" is what the assembler's window says of it.
 {
   "valueBits": 4,
   "romSize": 256,
@@ -8,13 +8,13 @@
   "start": [ "NOP" ],
 
   "commands": {
-    "NOP": { "code": 0 },
-    "LDI": { "code": 1, "value": true },   // A = value
-    "ADD": { "code": 2, "value": true },   // A = A + value
-    "SUB": { "code": 3, "value": true },   // A = A - value
-    "MUL": { "code": 4, "value": true },   // A = A * value
-    "STA": { "code": 5, "value": true },   // RAM[value] = A
-    "LDA": { "code": 6, "value": true },   // A = RAM[value]
-    "OUT": { "code": 7 }                   // show A
+    "NOP": { "code": 0, "about": "does nothing" },
+    "LDI": { "code": 1, "value": true, "about": "A = value" },
+    "ADD": { "code": 2, "value": true, "about": "A = A + value" },
+    "SUB": { "code": 3, "value": true, "about": "A = A - value" },
+    "MUL": { "code": 4, "value": true, "about": "A = A * value" },
+    "STA": { "code": 5, "value": true, "about": "RAM[value] = A" },
+    "LDA": { "code": 6, "value": true, "about": "A = RAM[value]" },
+    "OUT": { "code": 7, "about": "show A" }
   }
 }
