@@ -18,12 +18,16 @@ if (path is null)
 
 try
 {
-    // Without --config, the cpu.json next to the program is used.
-    config ??= Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "cpu.json");
-    var program = Assembler.Assemble(File.ReadAllText(path), InstructionSet.FromJson(File.ReadAllText(config)));
+    // Without --config, the language is in the .json of the same name, or else in the cpu.json next to the program.
+    config ??= Language.FileFor(path) ?? throw new IOException("There is no cpu.json beside the program. Give one with --config.");
+    var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
+    var language = Language.FromJson(File.ReadAllText(config));
+    var program = Assembler.Assemble(File.ReadAllText(path), new Dialect(language),
+        name => File.ReadAllText(Path.Combine(folder, name)));
 
-    foreach (var line in program) Console.WriteLine($"{line.Address:X2}:  {line.Byte:X2}   {line.Source}");
-    var (hex, binary) = ProgramFiles.Write(path, program);
+    foreach (var (address, lines) in program.Chunk(language.AddressBytes).Index())
+        Console.WriteLine($"{address:X2}:  {string.Concat(lines.Select(l => $"{l.Byte:X2}")).PadRight(2 * language.AddressBytes)}   {lines[0].Source}");
+    var (hex, binary) = ProgramFiles.Write(path, program, language.AddressBytes);
     Console.WriteLine($"\n{program.Count} bytes written to {hex} and {binary}");
     return 0;
 }

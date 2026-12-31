@@ -23,12 +23,12 @@ public class MonkeyTests
         [
             EditorKey.Delete, EditorKey.Escape, EditorKey.Backspace, EditorKey.Undo, EditorKey.Undo, EditorKey.Redo, EditorKey.Copy,
             EditorKey.Cut, EditorKey.Paste, EditorKey.Duplicate, EditorKey.ToggleOrtho, EditorKey.ToggleSnap, EditorKey.Width,
-            EditorKey.Clock, EditorKey.Home, EditorKey.ZoomIn, EditorKey.ZoomOut, EditorKey.View, EditorKey.Rename, EditorKey.Enter,
+            EditorKey.Clock, EditorKey.Home, EditorKey.ZoomIn, EditorKey.ZoomOut, EditorKey.Memory, EditorKey.Memory, EditorKey.Rename, EditorKey.Enter,
             EditorKey.EditChip, EditorKey.SaveChip, EditorKey.SelectAll, EditorKey.Find, EditorKey.Help, EditorKey.Focus,
             EditorKey.Left, EditorKey.Up, EditorKey.Right, EditorKey.Down,
         ];
         string[] parts = ["IN", "OUT", "SPLIT", "MERGE", "NAND", "@led", "@number", "@buzzer", "@note", "@constant", "@label",
-            Project.RegisterName, Project.CounterName];
+            Project.RegisterName, Project.CounterName, Project.RamName, Project.RomName];
 
         editor.MouseDown(editor.ButtonPosition("list.@memory"), PointerButton.Left);
         editor.MouseUp(Vector2.Zero, PointerButton.Left);
@@ -37,7 +37,7 @@ public class MonkeyTests
         Vector2 Somewhere()
         {
             var canvas = project.Canvas;
-            if (canvas.Nodes.Count > 0 && random.Next(3) > 0 && !editor.IsViewing)
+            if (canvas.Nodes.Count > 0 && random.Next(3) > 0)
             {
                 var node = canvas.Nodes[random.Next(canvas.Nodes.Count)];
                 var pins = project.PinsOf(node);
@@ -122,7 +122,6 @@ public class MonkeyTests
             var (from, to) = (canvas.Find(wire.From)!, canvas.Find(wire.To)!);
             Assert.Equal(editor.Project.PinsOf(from).Outputs[wire.FromPin].Width, editor.Project.PinsOf(to).Inputs[wire.ToPin].Width);
             Assert.NotEqual(0, wire.Bends?.Count);
-            if (editor.IsViewing) continue;
 
             var path = editor.WirePath(wire);
             Assert.Equal(editor.PinPosition(from, wire.FromPin, true), path[0]);

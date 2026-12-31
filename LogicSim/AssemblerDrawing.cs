@@ -6,7 +6,7 @@ using static LogicSim.Editor;
 namespace LogicSim;
 
 // What is where, the mouse, and the drawing.
-internal sealed partial class AssemblerView
+internal sealed partial class AssemblerView : Sheet
 {
     private const float SideWidth = 300;
     private const float HeaderHeight = 24;
@@ -15,21 +15,6 @@ internal sealed partial class AssemblerView
     private const int BytesAcross = 8;
     private const int BytesBeside = 3; // how many of a line's bytes fit beside it
     private const long DoubleClickTime = 400;
-
-    private static readonly SKColor Here = new(240, 247, 252); // the line with the caret
-    private static readonly SKColor Good = new(22, 130, 62);
-    private static readonly SKColor CommandColor = new(0, 98, 160); // the same in the program, the list and the bytes
-    private static readonly SKColor ValueColor = new(10, 120, 110);
-    private static readonly SKColor NameColor = new(125, 65, 190);
-    private static readonly SKColor IconColor = new(21, 118, 164);
-
-    private readonly SKPaint _fill = new() { IsAntialias = true };
-    private readonly SKPaint _stroke = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
-    private readonly SKFont _font = new(Sans, 13);
-    private readonly SKFont _small = new(Sans, 11);
-    private readonly SKFont _bold = new(SansBold, 11);
-    private readonly SKFont _mono = new(Mono, 12);
-    private readonly SKFont _code = new(Mono, 14);
 
     private sealed record Button(string Id, string Label, string? Icon, SKRect Rect, Action Run, string Tip)
     {
@@ -69,10 +54,10 @@ internal sealed partial class AssemblerView
     {
         get
         {
-            var top = ToolbarHeight + HeaderHeight + 44 + HeaderHeight + 74 + HeaderHeight;
+            var top = ToolbarHeight + HeaderHeight + 44 + HeaderHeight + LineRoom + HeaderHeight;
             var room = _size.Y - StatusHeight - HeaderHeight - top;
             // The commands get what they need, but always leave a few rows for the bytes.
-            return new SKRect(SideLeft, top, _size.X, top + Math.Min(Cpu.Commands.Count * RowHeight + 8, Math.Max(room * 0.6f, room - 200)));
+            return new SKRect(SideLeft, top, _size.X, top + Math.Min(CommandLength, Math.Max(room * 0.6f, room - 200)));
         }
     }
 
@@ -80,7 +65,16 @@ internal sealed partial class AssemblerView
     private int ByteRows => (Result.Program.Count + BytesAcross - 1) / BytesAcross;
 
     private float CodeLength => Code.LineCount * LineHeight + LineHeight * 2;
-    private float CommandLength => Cpu.Commands.Count * RowHeight + 8;
+    private float CommandLength => Listed.Count * RowHeight + 8;
+
+    // What a line becomes takes more room in a language where that can be more than a byte. It does not depend on the
+    // line, or everything below would jump up and down with the caret.
+    // A row for each byte of the longest command there is, as far as the window has room for them.
+    private int LineRows => Math.Min(Language.Commands.Select(c => c.Bits.Count(b => b != ' ') / 8).DefaultIfEmpty().Max(), _size.Y > 760 ? 8 : 4);
+    private float LineRoom => LineRows > 3 ? 35 + LineRows * 29 : Language.Statements.Count > 0 || LineRows > 1 ? 122 : 74;
+
+    /// <summary>All that can be on a line: the commands, then the statements.</summary>
+    private List<(string Write, string About, CommandRule? Command)> Listed { get; set; } = [];
     private float ByteLength => ByteRows * ByteRow + 12;
 
     private static float Most(float length, SKRect area) => Math.Max(0, length - area.Height);
@@ -161,10 +155,10 @@ internal sealed partial class AssemblerView
             { Enabled = Ready && FillRom is not null, Primary = true });
 
         var top = ToolbarHeight + HeaderHeight + 9;
-        buttons.Add(new Button("cpu.edit", "Edit", "pencil", SKRect.Create(_size.X - 74, top, 64, 26), () => _later.Enqueue(EditCpu),
-            CpuPath is null ? "Make a copy of this example and change it to fit your CPU" : "Open the file that says what your CPU understands") { Framed = true });
-        buttons.Add(new Button("cpu.choose", "Choose", "folder", SKRect.Create(_size.X - 160, top, 82, 26), () => _later.Enqueue(ChooseCpu),
-            "Use another CPU's file") { Framed = true });
+        buttons.Add(new Button("cpu.edit", "Build", "pencil", SKRect.Create(_size.X - 80, top, 70, 26), BuildLanguage,
+            "Build your own commands, statements and calculations  ·  F2") { Framed = true });
+        buttons.Add(new Button("cpu.choose", "Open", "folder", SKRect.Create(_size.X - 160, top, 76, 26), () => _later.Enqueue(ChooseCpu),
+            "Use another language that you have in a file") { Framed = true });
         if (!Ready && (_problemOf.Count > 0))
             buttons.Add(new Button("problem", "", null, SKRect.Create(0, _size.Y - StatusHeight, SideLeft - 120, StatusHeight), GoToProblem,
                 "Go to the next mistake  ·  F8"));
@@ -173,12 +167,12 @@ internal sealed partial class AssemblerView
 
     private Button? ButtonAt(Vector2 at) => Buttons().LastOrDefault(b => b.Rect.Contains(at.X, at.Y));
 
-    private string? CommandAt(Vector2 at)
+    private int CommandAt(Vector2 at)
     {
         var area = CommandArea;
-        if (!area.Contains(at.X, at.Y) || BarOf(Drag.CommandBar) is { } bar && at.X >= bar.Track.Left) return null;
+        if (!area.Contains(at.X, at.Y) || BarOf(Drag.CommandBar) is { } bar && at.X >= bar.Track.Left) return -1;
         var row = (int)MathF.Floor((at.Y - area.Top - 4 + _commandScroll) / RowHeight);
-        return row >= 0 && row < Cpu.Commands.Count ? Cpu.Commands.Keys.ElementAt(row) : null;
+        return row >= 0 && row < Listed.Count ? row : -1;
     }
 
     private float ByteWidth => 27;
@@ -197,7 +191,7 @@ internal sealed partial class AssemblerView
     /// <summary>Middle of a button or of something in the lists, for tests.</summary>
     internal Vector2 PositionOf(string id)
     {
-        if (Cpu.Commands.Keys.ToList().FindIndex(c => c == id) is var row and >= 0)
+        if (Listed.FindIndex(l => l.Write == id || l.Write.Split(' ')[0] == id) is var row and >= 0)
             return new Vector2(SideLeft + 40, CommandArea.Top + 4 + (row + 0.5f) * RowHeight - _commandScroll);
         var rect = Buttons().Single(b => b.Id == id).Rect;
         return new Vector2(rect.MidX, rect.MidY);
@@ -209,11 +203,16 @@ internal sealed partial class AssemblerView
 
     private int PositionAt(Vector2 at) => Code.PositionAt(LineAt(at.Y), (at.X - GutterWidth - 8 + _scroll.X) / Advance);
 
-    public bool OverText => _drag == Drag.Text || _drag == Drag.None && CodeArea.Contains(_mouse.X, _mouse.Y);
-    public bool OverButton => _drag == Drag.None && (ButtonAt(_mouse) is { Enabled: true } || CommandAt(_mouse) is not null || ByteAt(_mouse) is { Number: > 0 });
+    public bool OverText => Builder is not null ? Builder.OverText : _drag == Drag.Text || _drag == Drag.None && CodeArea.Contains(_mouse.X, _mouse.Y);
+    public bool OverButton => Builder is not null ? Builder.OverButton : _drag == Drag.None && (ButtonAt(_mouse) is { Enabled: true } || CommandAt(_mouse) >= 0 || ByteAt(_mouse) is { Number: > 0 });
 
     public void MouseDown(Vector2 at, bool shift)
     {
+        if (Builder is not null)
+        {
+            Builder.MouseDown(at, shift);
+            return;
+        }
         MouseMove(at);
         _restedSince = long.MaxValue; // no tip over what was just pressed
         if (ButtonAt(at) is { } button)
@@ -229,7 +228,7 @@ internal sealed partial class AssemblerView
                 ScrollBarTo(which, at.Y - _grabbed);
                 return;
             }
-        if (CommandAt(at) is { } command) Write(command);
+        if (CommandAt(at) is >= 0 and var command) Write(Listed[command].Write);
         else if (ByteAt(at) is { Number: > 0 } line) GoToLine(line.Number - 1);
         else if (at.Y >= CodeTop && at.Y < _size.Y - StatusHeight && at.X < CodeArea.Right)
         {
@@ -270,6 +269,7 @@ internal sealed partial class AssemblerView
 
     public void MouseMove(Vector2 at)
     {
+        Builder?.MouseMove(at);
         if (at != _mouse) _restedSince = Environment.TickCount64;
         _mouse = at;
         if (_drag == Drag.Text)
@@ -281,12 +281,17 @@ internal sealed partial class AssemblerView
         else if (_drag != Drag.None) ScrollBarTo(_drag, at.Y - _grabbed);
     }
 
-    public void MouseUp() => _drag = Drag.None;
+    public void MouseUp()
+    {
+        _drag = Drag.None;
+        Builder?.MouseUp();
+    }
 
     /// <summary>Up is positive. With control held, the program is written larger or smaller.</summary>
     public void Scroll(float amount, bool control)
     {
-        if (control) Zoom(Math.Sign(amount));
+        if (Builder is not null) Builder.Scroll(amount);
+        else if (control) Zoom(Math.Sign(amount));
         else if (CommandArea.Contains(_mouse.X, _mouse.Y)) _commandScroll -= amount * RowHeight * 2;
         else if (ByteArea.Contains(_mouse.X, _mouse.Y)) _byteScroll -= amount * ByteRow * 3;
         else _scroll.Y -= amount * LineHeight * 3;
@@ -326,6 +331,11 @@ internal sealed partial class AssemblerView
     {
         Recheck();
         Resize(width, height);
+        if (Builder is not null)
+        {
+            Builder.Draw(canvas, width, height);
+            return;
+        }
         canvas.Clear(Card);
         DrawProgram(canvas);
         DrawSide(canvas);
@@ -340,63 +350,24 @@ internal sealed partial class AssemblerView
         DrawTip(canvas);
     }
 
-    private void Fill(SKCanvas canvas, SKRect rect, SKColor color, float round = 0)
-    {
-        _fill.Color = color;
-        canvas.DrawRoundRect(rect, round, round, _fill);
-    }
-
-    private void Frame(SKCanvas canvas, SKRect rect, SKColor color, float round = 0)
-    {
-        _stroke.Color = color;
-        _stroke.StrokeWidth = 1;
-        canvas.DrawRoundRect(rect, round, round, _stroke);
-    }
-
-    private void Rule(SKCanvas canvas, float x1, float y1, float x2, float y2)
-    {
-        _stroke.Color = Edge;
-        _stroke.StrokeWidth = 1;
-        canvas.DrawLine(x1, y1, x2, y2, _stroke);
-    }
-
-    private void Say(SKCanvas canvas, string text, float x, float y, SKColor color, SKFont? font = null, SKTextAlign align = SKTextAlign.Left)
-    {
-        _fill.Color = color;
-        canvas.DrawText(text, x, y, align, font ?? _font, _fill);
-    }
-
-    private static string Shortened(string text, float room, SKFont font)
-    {
-        if (font.MeasureText(text) <= room) return text;
-        var length = text.Length;
-        while (length > 0 && font.MeasureText(text[..length] + "…") > room) length--;
-        return text[..length].TrimEnd() + "…";
-    }
-
     /// <summary>The pieces of a line that have a color of their own.</summary>
-    private IEnumerable<(int From, int To, SKColor Color)> Colors(string line)
+    internal static IEnumerable<(int From, int To, SKColor Color)> Colors(string line, Dialect dialect)
     {
-        var end = line.IndexOf(';') is var comment and >= 0 ? comment : line.Length;
-        var naming = line[..end].Contains('=');
-        var command = !naming; // the first word is one, unless it turns out to be a name for this place
-        for (var at = 0; at < end;)
+        var tokens = dialect.Lexer.Split(line, false, out var end);
+        for (var i = 0; i < tokens.Count; i++)
         {
-            if (!CodeText.IsWord(line[at]) && line[at] != '.')
+            var token = tokens[i];
+            SKColor? color = token.Kind switch
             {
-                at++;
-                continue;
-            }
-            var from = at++;
-            while (at < end && CodeText.IsWord(line[at])) at++;
-            var word = line[from..at];
-            if (line[at..end].TrimStart().StartsWith(':')) yield return (from, at, NameColor);
-            else if (command)
-            {
-                command = false;
-                if (Cpu.Commands.ContainsKey(word) || word.Equals(".byte", StringComparison.OrdinalIgnoreCase)) yield return (from, at, CommandColor);
-            }
-            else yield return (from, at, char.IsAsciiDigit(word[0]) ? ValueColor : NameColor);
+                TokenKind.Number or TokenKind.Text => ValueColor,
+                TokenKind.Symbol => null,
+                _ when i + 1 < tokens.Count && tokens[i + 1].Is(":") || token.Text[0] == '@' => NameColor,
+                _ when token.Text[0] == '.' || dialect.Keywords.Contains(token.Text) => CommandColor,
+                _ when char.IsAsciiDigit(token.Text[0]) => ValueColor,
+                _ when i == 0 && tokens.Count > 1 && !tokens[1].Is("=") && !tokens[1].Is("(") && !tokens[1].Is("[") || tokens.Count == 1 => null, // it should be a command, and is none
+                _ => NameColor,
+            };
+            if (color is { } ink) yield return (token.From, token.To, ink);
         }
         if (end < line.Length) yield return (end, line.Length, Low);
     }
@@ -431,7 +402,7 @@ internal sealed partial class AssemblerView
                 canvas.DrawCircle(7, top + LineHeight / 2, 3.5f, _fill);
             }
             if (!_bytesOf.TryGetValue(line + 1, out var bytes)) continue;
-            Say(canvas, $"{bytes[0].Address:X2}", BytesLeft, top + drop, Low, _code);
+            Say(canvas, $"{bytes[0].Address / Language.AddressBytes:X2}", BytesLeft, top + drop, Low, _code);
             var x = BytesLeft + 4 * Advance;
             if (problem is not null) Say(canvas, "??", x, top + drop, Danger, _code);
             else if (bytes.Count > BytesBeside) // the last place tells how many there are
@@ -459,7 +430,7 @@ internal sealed partial class AssemblerView
 
             var text = Code.Line(line);
             var plain = 0;
-            foreach (var (from, to, color) in Colors(text))
+            foreach (var (from, to, color) in Colors(text, Dialect))
             {
                 Piece(plain, from, Text);
                 Piece(from, to, color);
@@ -469,7 +440,7 @@ internal sealed partial class AssemblerView
 
             if (_problemOf.TryGetValue(line + 1, out var problem))
             {
-                var code = text.Split(';')[0].TrimEnd();
+                var code = CodeOf(text).TrimEnd();
                 var from = left + Code.ColumnOf(start + code.Length - code.TrimStart().Length) * Advance;
                 var to = left + Code.ColumnOf(start + code.Length) * Advance;
                 Wave(canvas, from, Math.Max(to, from + Advance), top + LineHeight - 3);
@@ -523,44 +494,41 @@ internal sealed partial class AssemblerView
         Fill(canvas, new SKRect(SideLeft, ToolbarHeight, _size.X, _size.Y), Panel);
 
         var top = ToolbarHeight;
-        Header(canvas, "CPU", top);
-        LineIcons.Draw(canvas, "chip", new Vector2(SideLeft + 20, top + HeaderHeight + 22), _cpuProblem is null ? IconColor : Danger, _bold);
-        Say(canvas, Shortened(CpuPath is null ? BuiltIn : Path.GetFileName(CpuPath), 96, _font), SideLeft + 34, top + HeaderHeight + 27, Text);
+        Header(canvas, "LANGUAGE", top, LanguageDirty ? "not saved" : "");
+        LineIcons.Draw(canvas, "chip", new Vector2(SideLeft + 20, top + HeaderHeight + 22), _languageProblem is null ? IconColor : Danger, _bold);
+        Say(canvas, Shortened(LanguageName, 96, _font), SideLeft + 34, top + HeaderHeight + 27, Text);
 
-        // The byte of the line with the caret, bit by bit, so that it shows how a command becomes a number.
         top += HeaderHeight + 44;
-        var words = Code.Line(Code.CaretLine).Split(';')[0];
-        words = words[(words.IndexOf(':') + 1)..].Trim();
+        var steps = _problemOf.ContainsKey(Code.CaretLine + 1) ? [] : _stepsOf.GetValueOrDefault(Code.CaretLine + 1) ?? [];
         var shown = _problemOf.ContainsKey(Code.CaretLine + 1) ? null : _bytesOf.GetValueOrDefault(Code.CaretLine + 1);
-        var name = words.Split([' ', '\t', ','])[0];
-        var command = Cpu.Commands.GetValueOrDefault(name);
-        Header(canvas, "THIS LINE AS A BYTE", top, shown is null ? "" : shown.Count > 1 ? $"first of {shown.Count}" : "");
-        DrawBits(canvas, top + HeaderHeight, shown?[0].Byte, name, command);
+        Header(canvas, "WHAT THIS LINE BECOMES", top, shown is null ? "" : steps.Count > 1 ? $"{steps.Count} commands" : Count(shown.Count));
+        DrawLine(canvas, top + HeaderHeight, steps, shown);
 
         var area = CommandArea;
-        Header(canvas, "COMMANDS", area.Top - HeaderHeight, "Click to add");
+        Header(canvas, Language.Statements.Count > 0 ? "COMMANDS AND STATEMENTS" : "COMMANDS", area.Top - HeaderHeight, "Click to add");
         canvas.Save();
         canvas.ClipRect(area);
         var y = area.Top + 4 - _commandScroll;
         var pointed = CommandAt(_mouse);
-        foreach (var (key, value) in Cpu.Commands)
+        for (var i = 0; i < Listed.Count; i++)
         {
+            var (write, about, command) = Listed[i];
             var row = new SKRect(area.Left + 6, y, area.Right - 12, y + RowHeight);
             y += RowHeight;
             if (row.Bottom < area.Top || row.Top > area.Bottom) continue;
-            if (ReferenceEquals(value, command)) Fill(canvas, row, AccentSoft, 3);
-            else if (key == pointed) Fill(canvas, row, Hover, 3);
-            Say(canvas, Shortened(key, 56, _mono), row.Left + 8, row.MidY + 4, CommandColor, _mono);
-            if (value.Value) Say(canvas, "value", row.Left + 68, row.MidY + 4, ValueColor, _small);
-            Say(canvas, Shortened(value.About ?? "", row.Width - 112, _small), row.Left + 106, row.MidY + 4, Muted, _small);
+            if (command is not null && steps.Exists(s => s.Command == command)) Fill(canvas, row, AccentSoft, 3);
+            else if (i == pointed) Fill(canvas, row, Hover, 3);
+            var end = Written(canvas, write, row.Left + 8, row.MidY + 4, about.Length == 0 ? row.Right : row.Left + 172, _mono);
+            end = Math.Max(end + 10, row.Left + 106);
+            Say(canvas, Shortened(about, row.Right - 4 - end, _small), end, row.MidY + 4, Muted, _small);
         }
-        if (Cpu.Commands.Count == 0) Say(canvas, "None. Press Edit to add some.", area.Left + 14, area.Top + 20, Muted);
+        if (Listed.Count == 0) Say(canvas, "None. Press Build to make some.", area.Left + 14, area.Top + 20, Muted);
         canvas.Restore();
 
         area = ByteArea;
-        var full = Result.Program.Count > Cpu.RomSize;
-        Header(canvas, "IN THE ROM", area.Top - HeaderHeight, $"{Result.Program.Count} of {Cpu.RomSize} bytes", full);
-        Fill(canvas, SKRect.Create(area.Left, area.Top - 2, SideWidth * Math.Min(1, (float)Result.Program.Count / Cpu.RomSize), 2), full ? Danger : Accent);
+        var full = Result.Program.Count > Language.RomSize;
+        Header(canvas, "IN THE ROM", area.Top - HeaderHeight, $"{Result.Program.Count} of {Language.RomSize} bytes", full);
+        Fill(canvas, SKRect.Create(area.Left, area.Top - 2, SideWidth * Math.Min(1, (float)Result.Program.Count / Language.RomSize), 2), full ? Danger : Accent);
         canvas.Save();
         canvas.ClipRect(area);
         var (firstRow, lastRow) = ((int)(_byteScroll / ByteRow), (int)((_byteScroll + area.Height) / ByteRow));
@@ -568,7 +536,7 @@ internal sealed partial class AssemblerView
         for (var row = firstRow; row <= lastRow && row < ByteRows; row++)
         {
             var middle = area.Top + 6 + (row + 0.5f) * ByteRow - _byteScroll;
-            Say(canvas, $"{row * BytesAcross:X2}", area.Left + 14, middle + 4, Low, _mono);
+            Say(canvas, $"{row * BytesAcross / Language.AddressBytes:X2}", area.Left + 14, middle + 4, Low, _mono);
             for (var column = 0; column < BytesAcross && row * BytesAcross + column < Result.Program.Count; column++)
             {
                 var item = Result.Program[row * BytesAcross + column];
@@ -583,30 +551,54 @@ internal sealed partial class AssemblerView
         Rule(canvas, SideLeft, ToolbarHeight, SideLeft, _size.Y - StatusHeight);
     }
 
-    private void DrawBits(SKCanvas canvas, float top, byte? value, string name, Command? command)
+    /// <summary>The bits of a command and which of them are for what, or the commands a statement turns into.</summary>
+    private void DrawLine(SKCanvas canvas, float top, List<Step> steps, List<Line>? bytes)
     {
-        if (value is not { } bits)
+        if (bytes is null)
         {
             Say(canvas, "Nothing goes into the ROM for this line.", SideLeft + 14, top + 40, Muted);
             return;
         }
+        if (steps.Count > 1)
+        {
+            var most = (int)((LineRoom - 10) / 18);
+            for (var i = 0; i < Math.Min(steps.Count, most); i++)
+            {
+                var y = top + 19 + i * 18;
+                if (i == most - 1 && steps.Count > most)
+                {
+                    Say(canvas, $"and {steps.Count - i} more", SideLeft + 14, y, Muted, _small);
+                    break;
+                }
+                Say(canvas, $"{steps[i].Address / Language.AddressBytes:X2}", SideLeft + 14, y, Low, _mono);
+                Say(canvas, Shortened(steps[i].Text, 150, _mono), SideLeft + 42, y, CommandColor, _mono);
+                Say(canvas, string.Join(' ', steps[i].Bytes.Select(b => $"{b:X2}")), _size.X - 16, y, Text, _mono, SKTextAlign.Right);
+            }
+            return;
+        }
+
+        var bits = steps.Count == 0 ? "" : string.Concat(steps[0].Command.Bits.Where(b => b != ' '));
+        var values = steps.Count == 0 ? [.. bytes.Take(1).Select(b => b.Byte)] : steps[0].Bytes;
         const float cell = 24;
         var left = SideLeft + 14;
-        var split = command is null ? 0 : 8 - Cpu.ValueBits; // raw bytes are all value
-        for (var i = 0; i < 8; i++)
+        var rows = Math.Min(values.Length, LineRoom > 100 ? Math.Max(3, LineRows) : 1);
+        for (var row = 0; row < rows; row++)
         {
-            var color = i < split ? CommandColor : ValueColor;
-            var on = (bits >> (7 - i) & 1) != 0;
-            var box = SKRect.Create(left + i * cell + (i < split ? 0 : split == 0 ? 0 : 6), top + 12, cell - 3, 26);
-            Fill(canvas, box, on ? color : Card, 3);
-            Frame(canvas, box, color.WithAlpha(150), 3);
-            Say(canvas, on ? "1" : "0", box.MidX, box.MidY + 5, on ? Card : color, _mono, SKTextAlign.Center);
+            var y = top + 10 + row * 29;
+            for (var i = 0; i < 8; i++)
+            {
+                var at = row * 8 + i;
+                var color = at >= bits.Length ? ValueColor : bits[at] is '0' or '1' ? CommandColor : HoleColor(char.ToLowerInvariant(bits[at]) - 'a');
+                var on = (values[row] >> (7 - i) & 1) != 0;
+                var box = SKRect.Create(left + i * cell, y, cell - 3, 25);
+                Fill(canvas, box, on ? color : Card, 3);
+                Frame(canvas, box, color.WithAlpha(150), 3);
+                Say(canvas, on ? "1" : "0", box.MidX, box.MidY + 5, on ? Card : color, _mono, SKTextAlign.Center);
+            }
+            Say(canvas, "=", left + 8 * cell + 10, y + 18, Muted, _mono, SKTextAlign.Center);
+            Say(canvas, $"{values[row]:X2}", left + 8 * cell + 36, y + 19, Text, _code, SKTextAlign.Center);
         }
-        Say(canvas, "=", left + 8 * cell + 16, top + 30, Muted, _mono, SKTextAlign.Center);
-        Say(canvas, $"{bits:X2}", left + 8 * cell + 42, top + 31, Text, _code, SKTextAlign.Center);
-        if (split > 0) Say(canvas, Shortened($"{name.ToUpperInvariant()} is {bits >> Cpu.ValueBits}", split * cell, _small), left, top + 56, CommandColor, _small);
-        if (split < 8 && (command is null || command.Value))
-            Say(canvas, $"value {(command is null ? bits : bits & (1 << Cpu.ValueBits) - 1)}", left + split * cell + (split == 0 ? 0 : 6), top + 56, ValueColor, _small);
+        if (steps.Count > 0) Written(canvas, steps[0].Command.Write, left, top + 14 + rows * 29 + 9, _size.X - 12, _small);
     }
 
     private void DrawBars(SKCanvas canvas)
@@ -622,10 +614,10 @@ internal sealed partial class AssemblerView
         Fill(canvas, status, Panel);
         Rule(canvas, 0, status.Top, _size.X, status.Top);
         var baseline = status.Top + 18;
-        var problem = _cpuProblem ?? Result.Problems.FirstOrDefault()?.Message;
+        var problem = _languageProblem ?? Result.Problems.FirstOrDefault()?.Message;
         if (problem is not null)
         {
-            if (_cpuProblem is null && Result.Problems.Count > 1) problem += $"   ({Result.Problems.Count - 1} more)";
+            if (_languageProblem is null && Result.Problems.Count > 1) problem += $"   ({Result.Problems.Count - 1} more)";
             LineIcons.Draw(canvas, "cross", new Vector2(18, status.MidY), Danger, _bold);
             Say(canvas, Shortened(problem.ReplaceLineEndings(" "), SideLeft - 160, _font), 32, baseline, Danger);
         }
@@ -666,14 +658,10 @@ internal sealed partial class AssemblerView
     {
         if (_drag != Drag.None || Environment.TickCount64 - _restedSince < 500) return;
         var text = ButtonAt(_mouse)?.Tip;
-        if (text is null && CommandAt(_mouse) is { } name)
-        {
-            var command = Cpu.Commands[name];
-            text = $"{name}{(command.Value ? $" and a value from 0 to {(1 << Cpu.ValueBits) - 1}" : "")}  ·  code {command.Code}" +
-                   (command.About is { } about ? $"  ·  {about}" : "");
-        }
+        if (text is null && CommandAt(_mouse) is >= 0 and var row)
+            text = Pattern.Show(Listed[row].Write, "...") + (Listed[row].Command is { } command ? $"  ·  {command.Bits}" : "") + (Listed[row].About is { Length: > 0 } about ? $"  ·  {about}" : "");
         if (text is null && ByteAt(_mouse) is { } item)
-            text = item.Number == 0 ? $"{item.Source}: the CPU's file puts this first" : $"Line {item.Number}: {item.Source}";
+            text = item.Number == 0 ? $"{item.Source}: the language adds this" : $"Line {item.Number}: {item.Source}";
         if (text is null && _mouse.X >= 0 && _mouse.X < GutterWidth && _mouse.Y > CodeTop && _mouse.Y < _size.Y - StatusHeight)
             text = "The line, where its bytes are in the ROM, and the bytes";
         if (text is null) return;
@@ -683,10 +671,5 @@ internal sealed partial class AssemblerView
         var box = SKRect.Create(Math.Clamp(_mouse.X - 10, 6, _size.X - width - 6), top, width, 24);
         Fill(canvas, box, Text, 3);
         Say(canvas, text, box.Left + 8, box.MidY + 4, Card, _small);
-    }
-
-    public void Dispose()
-    {
-        foreach (var thing in new IDisposable[] { _fill, _stroke, _font, _small, _bold, _mono, _code }) thing.Dispose();
     }
 }

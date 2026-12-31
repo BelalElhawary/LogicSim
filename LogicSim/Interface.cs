@@ -86,7 +86,7 @@ public sealed partial class Editor
 
     private bool IsOnCanvas(Vector2 screen) =>
         screen.X >= PaletteWidth && screen.X < _viewport.X - InspectorWidth &&
-        screen.Y >= ToolbarHeight && screen.Y < _viewport.Y - StatusHeight;
+        screen.Y >= ToolbarHeight && screen.Y < _viewport.Y - StatusHeight && !IsOnPeek(screen);
 
     // ---- input ----------------------------------------------------------------------------
 
@@ -119,7 +119,7 @@ public sealed partial class Editor
         }
 
         _searching = false; // whatever is pressed takes the keyboard from the search box
-        if (button == PointerButton.Left && hit is null && _view is null && SearchRect().Contains(screen.X, screen.Y))
+        if (button == PointerButton.Left && hit is null && SearchRect().Contains(screen.X, screen.Y))
         {
             Find();
             PressField(_search, SearchRect(), screen.X);
@@ -132,6 +132,7 @@ public sealed partial class Editor
             _drag = Drag.Scrollbar;
             return true;
         }
+        if (hit is null && button == PointerButton.Left && PressPeek(screen)) return true;
         if (hit is null) return !IsOnCanvas(screen);
 
         var id = hit.Command.Id;
@@ -237,6 +238,7 @@ public sealed partial class Editor
             _search.Insert(character.ToString());
             _listScroll = 0;
         }
+        else if (DigitNode is { } input) TypeDigit(input, character);
         else if (IsTyping && !char.IsControl(character)) Type(character);
     }
 
@@ -255,6 +257,9 @@ public sealed partial class Editor
 
     private void Ask(string title, string text, string confirm, Func<string, string?> submit) =>
         _dialog = new Dialog { Title = title, Text = text, ConfirmText = confirm, Submit = submit, HasText = true };
+
+    private void AskNumber(string title, string text, string confirm, Func<string, string?> submit) =>
+        _dialog = new Dialog { Title = title, Limit = NumberLimit, Text = text, ConfirmText = confirm, Submit = submit, HasText = true };
 
     private void Confirm(string title, string confirm, Action run) =>
         _dialog = new Dialog { Title = title, ConfirmText = confirm, Submit = _ => { run(); return null; } };
@@ -339,14 +344,28 @@ public sealed partial class Editor
             rows.Add(node.Width == 1
                 ? new Row("Always", new Command("always.0", "0", () => SetConstant(node, 0)) { Active = node.Value == 0 },
                     new Command("always.1", "1", () => SetConstant(node, 1)) { Active = node.Value == 1 })
-                : new Row("Always", new Command("constant", $"{node.Value}  (0x{node.Value.ToString($"X{node.Width / 4}")})", () => AskConstant(node)) { Style = Style.Primary }));
+                : new Row("Always", new Command("constant", (node.Width > 32 ? "" : $"{node.Value}  ") + $"0x{node.Value.ToString($"X{node.Width / 4}")}", () => AskConstant(node)) { Style = Style.Primary }));
         if (node.Kind == NodeKind.Label) rows.AddRange(LabelRows(node));
         if (node.Kind == NodeKind.Chip && Swappable.Contains(node.Type))
             rows.AddRange(Swappable.Chunk(3).Select((gates, line) => new Row(line == 0 ? "Which gate" : null, gates.Select(g =>
                 new Command($"gate.{Project.TitleOf(g)}", "", () => SwapGate(node, g)) { Gate = g, Active = g == node.Type }).ToArray())));
         if (WidthsFor(node).Any())
-            rows.Add(new Row("Bits", WidthsFor(node).Select(w =>
-                new Command($"width.{w}", w.ToString(), () => SetWidth(node, w)) { Active = w == node.Width }).ToArray()));
+        {
+            var memory = Project.IsMemory(node.Type);
+            var width = memory ? Project.SizeOfMemory(node).Width : node.Width;
+            rows.Add(new Row(memory ? "Bits at each address" : "Bits", WidthsFor(node).Select(w =>
+                new Command($"width.{w}", w.ToString(), () => SetWidth(node, w)) { Active = w == width }).ToArray()));
+            if (memory)
+                rows.Add(new Row("Addresses", Memory.AddressSizes.Select(a =>
+                    new Command($"address.{a}", $"{1 << a:N0}", () => SetAddresses(node, a)) { Active = a == Project.SizeOfMemory(node).Address }).ToArray()));
+        }
+        if (node.Kind is NodeKind.Input or NodeKind.Output && node.Width > 1)
+            rows.Add(new Row("Show as", new Command("hex", "Hex", () => SetHex(node, true)) { Active = node.ShowsHex },
+                new Command("bits", "Bits", () => SetHex(node, false)) { Active = !node.ShowsHex }));
+        if (node.Kind == NodeKind.Input && node.Width > 1)
+            rows.Add(new Row(null, new Command("value", "Type a value…", () => AskValue(node))));
+        if (MemoriesIn(node).Any())
+            rows.Add(new Row(null, new Command("peek", "Look at memory", () => OpenPeek(node))));
         if (node.Kind is NodeKind.Split or NodeKind.Merge && node.Width > 4)
             rows.Add(new Row("Bits on each small pin", Node.Widths.Where(w => w < node.Width).Select(w =>
                 new Command($"group.{w}", w.ToString(), () => SetGroup(node, w)) { Active = w == node.Leg }).ToArray()));
@@ -490,7 +509,7 @@ public sealed partial class Editor
         NodeKind.TextLcd => ["Put an ASCII code on data,", "then raise write. Raise", "clear to wipe. A Keyboard's", "key and down fit data", "and write."],
         NodeKind.Chip when node.Type == Project.RomName => RomNotes(node),
         NodeKind.Chip when node.Type == Project.RamName =>
-            ["256 bytes. While write is 1,", "data is stored at address.", "out shows what is there.", "Editing the circuit empties it."],
+            Lines("While write is 1, data is stored at address. out shows what is there. Editing the circuit empties it."),
         NodeKind.Chip when Project.IsMath(node.Type) => node.Type switch
         {
             "MUX" => ["out is I0 while S is 0,", "and I1 while S is 1."],
@@ -528,12 +547,10 @@ public sealed partial class Editor
             if (_dialog is not null) ArrangeDialog(layout, _dialog);
             return layout;
         }
-        if (_view is null)
-        {
-            ArrangeList(layout);
-            ArrangeInspector(layout);
-            if (ShowsStarter) ArrangeStarter(layout);
-        }
+        ArrangeList(layout);
+        ArrangeInspector(layout);
+        if (ShowsStarter) ArrangeStarter(layout);
+        ArrangePeek(layout);
         ArrangeToolbar(layout);
         ArrangeStatus(layout);
         if (_menu is not null) ArrangeMenu(layout, _menu);
@@ -561,25 +578,16 @@ public sealed partial class Editor
             groupStart = x;
         }
 
-        if (_view is null)
-        {
-            var narrow = _viewport.X < 1270; // no room for every word; the icons and tips still tell
-            if (Shelf is not null) Button("projects", "Projects", 98, ShowProjects);
-            Button("save", Dirty ? "Save •" : "Save", 80, () => SaveRequested?.Invoke());
-            Group("FILE");
-            Button("undo", narrow ? "" : "Undo", narrow ? 32 : 72, Undo, dimmed: !CanUndo);
-            Button("redo", narrow ? "" : "Redo", narrow ? 32 : 72, Redo, dimmed: !CanRedo);
-            Group("EDIT");
-            Button("view", narrow ? "" : "Zoom fit", narrow ? 32 : 94, ZoomToFit);
-            Button("expand", "Expanded view", 132, OpenView);
-            Group("VIEW");
-        }
-        else
-        {
-            Button("fit", "Zoom fit", 94, FitView);
-            Button("close", "Back to editing", 146, CloseView, Style.Primary);
-            Group("VIEW");
-        }
+        var narrow = _viewport.X < 1230; // no room for every word; the icons and tips still tell
+        if (Shelf is not null) Button("projects", "Projects", 98, ShowProjects);
+        Button("save", Dirty ? "Save •" : "Save", 80, () => SaveRequested?.Invoke());
+        Group("FILE");
+        Button("undo", narrow ? "" : "Undo", narrow ? 32 : 72, Undo, dimmed: !CanUndo);
+        Button("redo", narrow ? "" : "Redo", narrow ? 32 : 72, Redo, dimmed: !CanRedo);
+        Group("EDIT");
+        Button("view", narrow ? "" : "Zoom fit", narrow ? 32 : 94, ZoomToFit);
+        Button("memory", "Memory", 92, () => TogglePeek(), active: Peeked is not null, dimmed: _session.Program.Memories.Count == 0);
+        Group("VIEW");
 
         Button("pause", _runner.Paused ? "Run" : "Pause", 76, () => _runner.Paused = !_runner.Paused, active: _runner.Paused);
         Button("step", "Step", 68, StepOnce);
@@ -592,15 +600,10 @@ public sealed partial class Editor
         x += 8;
         Button("mute", "", 32, () => SoundOff = !SoundOff, active: SoundOff);
         Group("SIMULATE");
-        if (_view is null)
-        {
-            Button("assembler", "Assembler", 100, OpenAssembler);
-            Group("PROGRAM");
-        }
+        Button("assembler", "Assembler", 100, OpenAssembler);
+        Group("PROGRAM");
 
-        if (_view is not null)
-            layout.Labels.Add(new Label("Expanded view (read only) · zoom in to see NANDs", new Vector2(x + 4, 25), Warning));
-        else if (Project.Editing is not null)
+        if (Project.Editing is not null)
         {
             x = _viewport.X - 8 - 110 - 3 - 90;
             Button("chip.save", "Save chip", 110, SaveChip, Style.Primary);

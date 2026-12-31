@@ -98,7 +98,7 @@ public sealed partial class Editor
         Resize(width, height);
         using var _ = Indexed();
         // A frame never waits long for wires to find their way; the rest of them follow in the next ones.
-        if (!ShowingProjects && _view is null) RouteWires(milliseconds: 8);
+        if (!ShowingProjects) RouteWires(milliseconds: 8);
         _routed = true;
         try { DrawFrame(canvas); }
         finally { _routed = false; }
@@ -115,7 +115,6 @@ public sealed partial class Editor
         canvas.Translate(_pan.X, _pan.Y);
         canvas.Scale(_zoom);
         if (ShowingProjects) { } // the projects screen covers the window
-        else if (_view is not null) DrawView(canvas);
         else
         {
             DrawGrid(canvas);
@@ -143,17 +142,20 @@ public sealed partial class Editor
 
     // ---- canvas ---------------------------------------------------------------------------
 
-    private static float ThicknessOf(int width) => width switch { 1 => 2, 4 => 4.5f, 8 => 7, _ => 9.5f };
+    private static float ThicknessOf(int width) => width switch { 1 => 2, 4 => 4.5f, 8 => 7, 16 => 9.5f, 32 => 10.5f, _ => 11.5f };
 
-    /// <summary>One bit is a thin line and four a heavy one; eight is a double line and sixteen a triple.</summary>
+    /// <summary>
+    /// One bit is a thin line and four a heavy one; eight is a double line and sixteen a triple. From there on
+    /// it fills up: 32 has a heavy line in the middle, and of 64 only the two gaps are left.
+    /// </summary>
     private void DrawWire(SKCanvas canvas, ReadOnlySpan<Vector2> path, int width, SKColor color, bool on)
     {
         // A line that is on is also heavier, for whoever cannot tell the colors apart.
         var thickness = width == 1 ? on ? 2.8f : 1.6f : ThicknessOf(width);
         DrawLines(canvas, path, color, thickness);
         if (width < 8) return;
-        DrawLines(canvas, path, Card, thickness - (width == 8 ? 4 : 3.5f));
-        if (width == 16) DrawLines(canvas, path, color, 2);
+        DrawLines(canvas, path, Card, thickness - (width switch { 8 => 4, 64 => 3, _ => 3.5f }));
+        if (width >= 16) DrawLines(canvas, path, color, width switch { 16 => 2, 32 => 4, _ => 6 });
     }
 
     /// <summary>The stroke across a bus, with its number of bits, halfway along its longest stretch.</summary>
@@ -194,7 +196,7 @@ public sealed partial class Editor
 
     /// <summary>The outline that tells each kind of part apart.</summary>
     // How far a splitter or merger narrows towards the bus. With writing at its pins it cannot be by much.
-    private static float Slant(Node node) => node.Leg == 1 ? 0.3f : 0.12f;
+    private static float Slant(Node node, float height) => node.Leg == 1 ? 0.3f * height : Math.Min(0.12f * height, 10);
 
     private static SKPath Shape(Node node, SKRect r)
     {
@@ -208,11 +210,11 @@ public sealed partial class Editor
                 return Polygon((r.Left, r.MidY), (r.Left + point, r.Top), (r.Right, r.Top),
                     (r.Right, r.Bottom), (r.Left + point, r.Bottom));
             case NodeKind.Split: // narrow where the bus is, wide where the bits are
-                return Polygon((r.Left, r.Top + Slant(node) * r.Height), (r.Right, r.Top),
-                    (r.Right, r.Bottom), (r.Left, r.Bottom - Slant(node) * r.Height));
+                return Polygon((r.Left, r.Top + Slant(node, r.Height)), (r.Right, r.Top),
+                    (r.Right, r.Bottom), (r.Left, r.Bottom - Slant(node, r.Height)));
             case NodeKind.Merge:
-                return Polygon((r.Left, r.Top), (r.Right, r.Top + Slant(node) * r.Height),
-                    (r.Right, r.Bottom - Slant(node) * r.Height), (r.Left, r.Bottom));
+                return Polygon((r.Left, r.Top), (r.Right, r.Top + Slant(node, r.Height)),
+                    (r.Right, r.Bottom - Slant(node, r.Height)), (r.Left, r.Bottom));
         }
 
         using var builder = new SKPathBuilder();
@@ -298,7 +300,7 @@ public sealed partial class Editor
             using var path = Shape(node, rect);
             DrawShape(canvas, path, Card, Rim, selected);
             _fill.Color = Ink;
-            var (narrow, inset) = (node.Kind == NodeKind.Split ? rect.Left : rect.Right - 4, rect.Height * Slant(node));
+            var (narrow, inset) = (node.Kind == NodeKind.Split ? rect.Left : rect.Right - 4, Slant(node, rect.Height));
             canvas.DrawRect(narrow, rect.Top + inset, 4, rect.Height - 2 * inset, _fill);
             if (node.Leg == 1) DrawText(canvas, node.Width.ToString(), center, Text, SKTextAlign.Center, _mono);
             else
@@ -356,11 +358,11 @@ public sealed partial class Editor
         canvas.DrawRoundRect(rect, 4, 4, _stroke);
         if (afar)
         {
-            DrawChipFromAfar(canvas, Project.TitleOf(node.Type), new SKRect(rect.Left, rect.Top + 3, rect.Right, rect.Bottom));
+            DrawChipFromAfar(canvas, ChipTitle(node), new SKRect(rect.Left, rect.Top + 3, rect.Right, rect.Bottom));
             return;
         }
         canvas.DrawLine(rect.Left, rect.Top + ChipHeader, rect.Right, rect.Top + ChipHeader, _stroke);
-        DrawText(canvas, Project.TitleOf(node.Type), new Vector2(rect.MidX, rect.Top + 15), Text, SKTextAlign.Center);
+        DrawText(canvas, ChipTitle(node), new Vector2(rect.MidX, rect.Top + 15), Text, SKTextAlign.Center);
 
         var pins = PinsOf(node);
         for (var i = 0; i < pins.Inputs.Count; i++)
@@ -389,13 +391,16 @@ public sealed partial class Editor
         var body = node.Kind == NodeKind.Output ? rect.MidX + PointLength / 2 : rect.MidX - PointLength / 2;
         if (node.Width > 1)
         {
-            for (var bit = 0; bit < node.Width; bit++)
+            if (node.ShowsHex) DrawDigits(canvas, node, value, kind);
+            for (var bit = 0; bit < node.Width && !node.ShowsHex; bit++)
             {
                 var at = BitPosition(node, bit);
                 var on = (value >> bit & 1) != 0;
                 _fill.Color = on ? kind : Body;
                 canvas.DrawRoundRect(SKRect.Create(at.X - CellWidth / 2 + 1, at.Y - 10, CellWidth - 2, 20), 2, 2, _fill);
                 DrawText(canvas, on ? "1" : "0", at + new Vector2(0, 4), on ? SKColors.White : Text, SKTextAlign.Center, _mono);
+                if (Gutter(node) > 0 && bit % BitsInARow == BitsInARow - 1)
+                    DrawText(canvas, bit.ToString(), at + new Vector2(-CellWidth / 2 - 4, 4), Muted, SKTextAlign.Right, _small);
             }
         }
         else if (node.IsClock) DrawClockWave(canvas, new Vector2(body, rect.MidY), lit ? Card : kind);
@@ -737,15 +742,13 @@ public sealed partial class Editor
         _stroke.StrokeWidth = 1;
         foreach (var x in layout.Separators) canvas.DrawLine(x, 5, x, ToolbarHeight - 5, _stroke);
 
-        foreach (var widget in layout.Widgets.Take(baseWidgets)) DrawWidget(canvas, widget);
+        foreach (var widget in layout.Widgets.Take(baseWidgets).Where(w => !w.Command.Id.StartsWith("peek."))) DrawWidget(canvas, widget);
         foreach (var label in layout.Labels.Where(l => !Floating(l))) DrawLabel(canvas, label);
         foreach (var (icon, at) in layout.Icons) DrawGlyph(canvas, icon, at, Mix(Accent, Text, 0.35f));
-        if (_view is null)
-        {
-            DrawSearch(canvas);
-            foreach (var widget in layout.Widgets.Where(w => w.Command.Id == "find.clear")) DrawWidget(canvas, widget);
-            if (Properties().Rows.Count == 0) DrawReadingGuide(canvas);
-        }
+        DrawSearch(canvas);
+        foreach (var widget in layout.Widgets.Where(w => w.Command.Id == "find.clear")) DrawWidget(canvas, widget);
+        if (Properties().Rows.Count == 0) DrawReadingGuide(canvas);
+        DrawPeek(canvas, layout);
         if (layout.Scrollbar is { } bar)
         {
             _fill.Color = PanelHeader;
@@ -836,7 +839,7 @@ public sealed partial class Editor
         }
         if (IconFor(command.Id) is not { } icon)
         {
-            DrawText(canvas, command.Text, middle + new Vector2(0, 5), ink, SKTextAlign.Center);
+            DrawText(canvas, Shortened(command.Text, rect.Width - 4), middle + new Vector2(0, 5), ink, SKTextAlign.Center);
             return;
         }
         var iconInk = command.Dimmed || blue || command.Style == Style.Danger ? ink : Mix(Accent, Text, 0.35f);

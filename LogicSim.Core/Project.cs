@@ -14,7 +14,10 @@ public enum NodeKind { Input, Output, Chip, Split, Merge, Led, Segments, Number,
 /// <summary>Something placed on the canvas.</summary>
 public sealed class Node
 {
-    public static IReadOnlyList<int> Widths { get; } = [1, 4, 8, 16];
+    public static IReadOnlyList<int> Widths { get; } = [1, 4, 8, 16, 32, 64];
+
+    /// <summary>The largest number so many bits can hold.</summary>
+    public static ulong Highest(int width) => width >= 64 ? ulong.MaxValue : (1UL << width) - 1;
 
     public int Id { get; set; }
     public NodeKind Kind { get; set; }
@@ -38,6 +41,19 @@ public sealed class Node
     /// <summary><see cref="Group"/> as it counts: a group cannot be as wide as the bus itself.</summary>
     [JsonIgnore]
     public int Leg => Group > 0 && Group < Width ? Group : 1;
+
+    /// <summary>How many bits the address of a ROM or RAM has; 0 for the usual eight.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Address { get; set; }
+
+    /// <summary>
+    /// Whether an input or output shows its value in hex instead of bit by bit. Null leaves it to how many bits there are.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Hex { get; set; }
+
+    [JsonIgnore]
+    public bool ShowsHex => Kind is NodeKind.Input or NodeKind.Output && Width > 1 && (Hex ?? Width > 16);
 
     /// <summary>What an input is set to, or what a constant gives.</summary>
     [JsonConverter(typeof(BitsConverter))]
@@ -209,6 +225,15 @@ public sealed class Project
 
     public static bool IsGate(string name) => Gates.ContainsKey(name);
 
+    public static bool IsMemory(string name) => name is RomName or RamName;
+
+    /// <summary>The numbers of address and data bits of a ROM or RAM. Those from before there was a choice have eight of both.</summary>
+    public static (int Address, int Width) SizeOfMemory(Node node) =>
+        (Memory.AddressSizes.Contains(node.Address) ? node.Address : 8, Memory.Widths.Contains(node.Width) ? node.Width : 8);
+
+    /// <summary>How many bytes a ROM or RAM holds.</summary>
+    public static int BytesIn(Node node) => SizeOfMemory(node) is var (address, width) ? Memory.BytesIn(address, width) : 0;
+
     /// <summary>The name a ROM is placed under; like the gates', it cannot clash with a chip's.</summary>
     public const string RomName = "rom:ROM";
 
@@ -240,7 +265,7 @@ public sealed class Project
     public static IEnumerable<string> StockNames => DecoderNames.Concat(MathChips.All);
 
     private readonly Dictionary<string, Chip> _built = [];
-    private readonly Dictionary<string, Chip> _roms = []; // by what they hold
+    private readonly Dictionary<(string, int, int), Chip> _roms = []; // by what they hold
     private readonly HashSet<string> _building = [];
     private readonly Dictionary<string, NodePins> _interfaces = []; // of the chips the user made
 
@@ -279,7 +304,7 @@ public sealed class Project
 
     /// <summary>The bus widths a built-in chip can be placed in; none for one that is always the same.</summary>
     public IReadOnlyList<int> WidthsOf(string name) =>
-        IsMath(name) || IsGate(name) || name == Chip.Nand.Name ? Node.Widths : StockParts.Has(name) ? StockParts.WidthsOf(name) : [];
+        IsMath(name) || IsGate(name) || name == Chip.Nand.Name ? Node.Widths : IsMemory(name) ? Memory.Widths : StockParts.Has(name) ? StockParts.WidthsOf(name) : [];
 
     // The built-in chips that come with their pins already grouped into buses.
     private StockChip? Ready(string name, int width) =>
@@ -297,8 +322,7 @@ public sealed class Project
     public Chip ChipNamed(string name, int width = 1)
     {
         if (Ready(name, width) is { } ready) return ready.Chip;
-        if (name == RomName) return RomHolding(null);
-        if (name == RamName) return Ram.Chip;
+        if (IsMemory(name)) return MemoryFor(new Node { Kind = NodeKind.Chip, Type = name, Width = width });
         if (name == Chip.Nand.Name) return Chip.Nand;
         if (StockNamed(name) is { } stock) return stock;
         if (_built.TryGetValue(name, out var chip)) return chip;
@@ -315,10 +339,14 @@ public sealed class Project
         }
     }
 
-    private Chip RomHolding(string? data)
+    private Chip MemoryFor(Node node)
     {
-        data ??= "";
-        if (!_roms.TryGetValue(data, out var rom)) _roms.Add(data, rom = Rom.Build(Convert.FromHexString(data)));
+        var (address, width) = SizeOfMemory(node);
+        if (node.Type == RamName) return Ram.Of(address, width);
+        var key = (node.Data ?? "", address, width);
+        if (_roms.TryGetValue(key, out var rom)) return rom;
+        if (_roms.Count > 50) _roms.Clear(); // mostly earlier versions of one that is being worked on
+        _roms.Add(key, rom = Rom.Build(Convert.FromHexString(key.Item1), address, width));
         return rom;
     }
 
@@ -351,7 +379,7 @@ public sealed class Project
             NodeKind.Note => new([], []),
             NodeKind.Constant => new([], [Own("value", node.Width)]),
             NodeKind.Label => new([Own(node.Label, node.Width)], [Own(node.Label, node.Width)]),
-            _ => PinsOfChip(node.Type, node.Width),
+            _ => IsMemory(node.Type) ? PinsOfMemory(node) : PinsOfChip(node.Type, node.Width),
         };
     }
 
@@ -361,12 +389,18 @@ public sealed class Project
     private static NodePins Sources(params (string Name, int Width)[] pins) =>
         new([], pins.Select((p, i) => new PinInfo(i, p.Name, p.Width)).ToArray());
 
+    private static NodePins PinsOfMemory(Node node)
+    {
+        var (address, width) = SizeOfMemory(node);
+        return node.Type == RamName
+            ? new([new(0, "address", address), new(1, "data", width), new(2, "write", 1)], [new(0, "out", width)])
+            : new([new(0, "address", address)], [new(0, "data", width)]);
+    }
+
     public NodePins PinsOfChip(string name, int width = 1)
     {
         if (Ready(name, width) is { } ready) return new(ready.Inputs, ready.Outputs);
-        if (name == RamName)
-            return new([new(0, "address", 8), new(1, "data", 8), new(2, "write", 1)], [new(0, "out", 8)]);
-        if (name == RomName) return new([new(0, "address", 8)], [new(0, "data", 8)]);
+        if (IsMemory(name)) return PinsOfMemory(new Node { Kind = NodeKind.Chip, Type = name, Width = width });
         if (name == Chip.Nand.Name)
             return new([new(0, "a", 1), new(1, "b", 1)], [new(0, "out", 1)]);
         if (StockNamed(name) is { } stock)
@@ -623,8 +657,8 @@ public sealed class Project
             }
             else if (node.Kind == NodeKind.Chip)
             {
-                var part = chip.Add(node.Type == RomName ? RomHolding(node.Data) : ChipNamed(node.Type, node.Width));
-                var pins = PinsOfChip(node.Type, node.Width);
+                var part = chip.Add(IsMemory(node.Type) ? MemoryFor(node) : ChipNamed(node.Type, node.Width));
+                var pins = PinsOf(node);
                 var next = 0;
                 for (var pin = 0; pin < pins.Outputs.Count; pin++)
                 {
@@ -720,8 +754,10 @@ public sealed class Project
         if (project.AllCircuits().SelectMany(c => c.Nodes).Any(n => n.Group != 0 && !Node.Widths.Contains(n.Group)))
             throw new JsonException("Unsupported group of bits.");
         if (project.AllCircuits().SelectMany(c => c.Nodes).Any(n => n.Data is { } data &&
-                (data.Length > 2 * Rom.Size || data.Length % 2 != 0 || !data.All(char.IsAsciiHexDigit))))
+                (data.Length > 2 * BytesIn(n) || data.Length % 2 != 0 || !data.All(char.IsAsciiHexDigit))))
             throw new JsonException("Unreadable ROM contents.");
+        if (project.AllCircuits().SelectMany(c => c.Nodes).Any(n => n.Address != 0 && !Memory.AddressSizes.Contains(n.Address)))
+            throw new JsonException("Unsupported size of memory.");
         if (project.Chips.GroupBy(c => c.Name).Any(g => g.Count() > 1)) throw new JsonException("Two chips have the same name.");
         if (project.Editing is { } editing && project.Chips.All(c => c.Name != editing))
             throw new JsonException($"The open chip {editing} is missing.");

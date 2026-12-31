@@ -43,7 +43,7 @@ internal enum Trait : byte
 }
 
 /// <summary>
-/// The node graph the user edits. NAND is the only primitive; every other chip is parts and wires.
+/// The node graph the user edits. NAND is the only primitive; every other chip but memory is parts and wires.
 /// </summary>
 public sealed class Chip
 {
@@ -63,6 +63,9 @@ public sealed class Chip
 
     public string Name { get; set; }
     public bool IsPrimitive { get; private init; }
+
+    /// <summary>Set if this is memory, which has no parts: the simulator does what it does.</summary>
+    public Memory? Memory { get; internal init; }
     public IReadOnlyList<string> Inputs => _inputs;
     public IReadOnlyList<string> Outputs => _outputs;
     public IReadOnlyCollection<Part> Parts => _parts.Values;

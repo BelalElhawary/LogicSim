@@ -33,10 +33,11 @@ internal static class Graph
             while (work.Count > 0)
             {
                 var (gate, next) = work.Pop();
-                if (next < 2)
+                var memory = gates[gate].Op == OpCode.Memory ? netlist.Memories[gates[gate].A] : null;
+                if (next < (memory?.Inputs.Length ?? 2))
                 {
                     work.Push((gate, next + 1));
-                    var net = next == 0 ? gates[gate].A : gates[gate].B;
+                    var net = memory is not null ? memory.Inputs[next] : next == 0 ? gates[gate].A : gates[gate].B;
                     if (net < first) continue;
                     var dependency = net - first;
                     if (index[dependency] == 0) Visit(dependency);
@@ -69,6 +70,7 @@ internal static class Graph
     public static bool IsFeedback(Netlist netlist, Gate[] gates, int[] component)
     {
         if (component.Length > 1) return true;
+        if (gates[component[0]].Op == OpCode.Memory) return false;
         var net = netlist.FirstGate + component[0];
         return gates[component[0]].A == net || gates[component[0]].B == net;
     }

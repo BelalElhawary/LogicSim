@@ -1,0 +1,31 @@
+{
+  "name": "Four registers",
+  "romSize": 256,
+  "bits": 8,
+  "ramFrom": 0,
+  "ramTo": 255,
+  "names": {
+    "register": { "A": 0, "B": 1, "C": 2, "D": 3 }
+  },
+  "commands": [
+    { "write": "NOP", "bits": "00000000", "about": "does nothing" },
+    { "write": "LD {to:register}, {value}", "bits": "000100aa bbbbbbbb", "about": "to = value" },
+    { "write": "LD {to:register}, [{address}]", "bits": "000101aa bbbbbbbb", "about": "to = RAM[address]" },
+    { "write": "ST [{address}], {from:register}", "bits": "000110bb aaaaaaaa", "about": "RAM[address] = from" },
+    { "write": "MOV {to:register}, {from:register}", "bits": "0010aabb", "about": "to = from" },
+    { "write": "ADD {to:register}, {with:register}", "bits": "0011aabb", "about": "to = to + with" },
+    { "write": "SUB {to:register}, {with:register}", "bits": "0100aabb", "about": "to = to - with" },
+    { "write": "JMP {place}", "bits": "01010000 aaaaaaaa", "about": "goes on at a place" },
+    { "write": "JNZ {what:register}, {place:relative}", "bits": "011000aa bbbbbbbb", "about": "goes there if it is not 0" },
+    { "write": "OUT {what:register}", "bits": "011100aa", "about": "shows it" },
+    { "write": "HLT", "bits": "11111111", "about": "stops" }
+  ],
+  "statements": [
+    { "write": "{to:register} = {value:number}", "becomes": "LD {to}, {value}", "about": "puts a number in a register" },
+    { "write": "{to:register} = {from:register}", "becomes": "MOV {to}, {from}", "about": "copies a register" },
+    { "write": "{to:register} += {with:register}", "becomes": "ADD {to}, {with}", "about": "adds" },
+    { "write": "{to:register} -= {with:register}", "becomes": "SUB {to}, {with}", "about": "takes away" },
+    { "write": "repeat ... while {what:register}", "becomes": ["@again:", "...", "JNZ {what}, @again"], "about": "again, until the register is 0" },
+    { "write": "swap {a:register}, {b:register} with {c:register}", "becomes": ["MOV {c}, {a}", "MOV {a}, {b}", "MOV {b}, {c}"], "about": "by way of a third" }
+  ]
+}

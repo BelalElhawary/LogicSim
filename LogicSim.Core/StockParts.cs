@@ -27,7 +27,7 @@ internal static class StockParts
     /// <summary>The widths each part comes in; none for a part that is always the same.</summary>
     private static readonly Dictionary<string, IReadOnlyList<int>> Widths = new()
     {
-        [Register] = Node.Widths, [Counter] = Node.Widths, [Shifter] = [4, 8, 16], [Mux4] = Node.Widths, [Mux8] = Node.Widths,
+        [Register] = Node.Widths, [Counter] = Node.Widths, [Shifter] = [.. Node.Widths.Skip(1)], [Mux4] = Node.Widths, [Mux8] = Node.Widths,
         [Decoder4] = Single, [Decoder8] = Single, [Decoder16] = Single, [Encoder4] = Single, [Encoder8] = Single,
     };
 
@@ -128,12 +128,12 @@ internal static class StockParts
             case Shifter:
             {
                 var data = make.In("data", width);
-                var amount = make.In("amount", 4, value: 1);
+                var amount = make.In("amount", width <= 16 ? 4 : 8, value: 1); // enough to shift everything out
                 var right = make.In("right", 1)[0];
                 // To shift right is to shift left what is written backwards.
                 Source[] Turned(Source[] bits) => bits.Select((bit, i) => make.Choose(right, bits[width - 1 - i], bit)).ToArray();
                 var shifted = Turned(data);
-                for (var stage = 0; stage < 4; stage++)
+                for (var stage = 0; stage < amount.Length; stage++)
                 {
                     var (by, from, on, off) = (1 << stage, shifted, amount[stage], make.Not(amount[stage]));
                     shifted = from.Select((bit, i) => i < by ? make.And(bit, off) : make.Choose(on, from[i - by], bit)).ToArray();

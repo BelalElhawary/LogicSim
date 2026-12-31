@@ -56,7 +56,7 @@ internal sealed partial class SystemQuestions : IQuestions
     {
         if (!OperatingSystem.IsWindows()) return null;
         const int hideReadOnly = 0x4, askBeforeReplacing = 0x2, keepFolder = 0x8, folderMustExist = 0x800, fileMustExist = 0x1000, explorer = 0x80000;
-        var filter = kind == "asm" ? "Programs (*.asm)\0*.asm\0All files\0*.*\0\0" : "CPU files (*.json)\0*.json\0All files\0*.*\0\0";
+        var filter = kind == "asm" ? "Programs (*.asm)\0*.asm\0All files\0*.*\0\0" : "Languages (*.json)\0*.json\0All files\0*.*\0\0";
         var file = new char[PathLength];
         name.CopyTo(0, file, 0, Math.Min(name.Length, PathLength - 1));
         fixed (char* filterAt = filter, fileAt = file, titleAt = title, folderAt = folder, kindAt = kind)

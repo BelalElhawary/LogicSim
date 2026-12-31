@@ -109,7 +109,7 @@ public sealed partial class Editor
     internal IReadOnlyList<(string Keys, string Text)> Hints()
     {
         if (ShowingProjects || _dialog is not null || _menu is not null || _help) return [];
-        if (_view is not null) return [("drag", "Move the view"), ("wheel", "Zoom in, down to the NANDs"), ("Esc", "Back to editing")];
+        if (DigitNode is not null) return [("0-F", "Type the digit"), ("←→", "Another digit"), ("↑↓", "Count"), ("Ctrl+V", "Paste in hex"), ("Esc", "Done")];
         if (_searching) return [("Enter", "Take the first one"), ("Esc", "Cancel")];
         if (_placing is not null)
             return [("click", "Place it"), ("Shift+click", "Place several"), ("Esc", "Cancel")];
@@ -119,6 +119,7 @@ public sealed partial class Editor
             return [("click", start.IsOutput ? "A ringed pin to join it" : "A ringed pin or a wire to join it"), ("click", "Empty space for a corner"),
                 ("Backspace", "Undo a corner"), ("Esc", "Cancel")];
         if (_drag is not (Drag.None or Drag.Pan)) return _moved ? [("Esc", "Put it back")] : [];
+        if (IsOnPeek(_mouse)) return [("wheel", "Scroll"), ("drag", "Move it by its title"), ("M", "Close")];
         if (!IsOnCanvas(_mouse)) return [];
 
         var world = ToWorld(_mouse);
@@ -133,9 +134,10 @@ public sealed partial class Editor
                 hints.AddRange([("drag", $"Move all {_selected.Count}"), ("↑↓←→", "Nudge"), ("Ctrl+D", "Duplicate"), ("Del", "Delete")]);
             else
             {
-                if (node is { Kind: NodeKind.Input, IsClock: false }) hints.Add(("click", node.Width == 1 ? "Switch it on or off" : "Flip a bit"));
+                if (node is { Kind: NodeKind.Input, IsClock: false }) hints.Add(("click", node.Width == 1 ? "Switch it on or off" : node.ShowsHex ? "Type a digit" : "Flip a bit"));
                 hints.Add(("drag", "Move"));
                 if (node.Kind == NodeKind.Chip && !Project.IsStock(node.Type)) hints.Add(("double", "Open the chip"));
+                if (Project.IsMemory(node.Type)) hints.Add(("double", "Look at what is in it"));
                 if (node.Kind == NodeKind.Note) hints.Add(("double", "Write"));
                 if (node.Kind == NodeKind.Constant) hints.Add(("double", "Choose the value"));
                 if (node.Kind == NodeKind.Label) hints.Add(("double", "Rename"));
@@ -171,8 +173,8 @@ public sealed partial class Editor
         }
     }
 
-    private float CanvasLeft => _view is null ? PaletteWidth : 0;
-    private float CanvasRight => _view is null ? _viewport.X - InspectorWidth : _viewport.X;
+    private float CanvasLeft => PaletteWidth;
+    private float CanvasRight => _viewport.X - InspectorWidth;
 
     // Something that lies over the canvas: white, with a shadow.
     private void DrawFloat(SKCanvas canvas, SKRect rect, float corner, SKColor? edge = null)
@@ -210,7 +212,7 @@ public sealed partial class Editor
     private void DrawBadges(SKCanvas canvas)
     {
         var (x, y) = (CanvasLeft + 12, ToolbarHeight + 12);
-        if (_view is null && Project.Editing is { } chip)
+        if (Project.Editing is { } chip)
         {
             var color = ChipColor(chip);
             _fill.Color = color; // the sheet of a chip has its color along the top
@@ -253,7 +255,14 @@ public sealed partial class Editor
         "tool.undo" => ("Take back the last change", "Ctrl+Z"),
         "tool.redo" => ("Do it again after all", "Ctrl+Y"),
         "tool.view" => ("Bring everything into view", "Home"),
-        "tool.expand" => ("See every chip opened up, down to its gates", "V"),
+        "tool.memory" => (_session.Program.Memories.Count == 0 ? "Watch what is in a RAM or ROM. There is none here yet" : "Watch what is in RAM and ROM", "M"),
+        "side.peek" or "menu.peek" => ("Watch what is in it while the circuit runs", "M"),
+        "peek.follow" => ("Stay where the circuit is reading or writing", ""),
+        "peek.goto" => ("Show an address", ""),
+        "peek.before" => ("The memory before this one", ""),
+        "peek.after" => ("The next memory in the circuit", ""),
+        "peek.close" => ("Close", "M"),
+        "side.value" or "menu.value" => ("Type a whole number: decimal, 0x… or 0b…", ""),
         "tool.assembler" => ("Write a program for a ROM", "F4"),
         "tool.pause" => (_runner.Paused ? "Let time run" : "Stop time, to look at one moment", "Space"),
         "tool.step" => ("Go on by a single tick", "S"),
@@ -292,7 +301,8 @@ public sealed partial class Editor
             else if (TipFor(under.Command.Id) is { Text.Length: > 0 } tip) DrawTip(canvas, tip.Text, tip.Keys, under.Rect);
             return;
         }
-        if (_view is not null || !IsOnCanvas(_mouse) || _placing is not null) return;
+        if (IsOnPeek(_mouse)) DrawPeekTip(canvas);
+        if (!IsOnCanvas(_mouse) || _placing is not null) return;
 
         var world = ToWorld(_mouse);
         if (PinAt(world) is { } pin) DrawPinTooltip(canvas, pin);
@@ -383,8 +393,9 @@ public sealed partial class Editor
         {
             "IN" => "A signal you set by clicking it. In a chip it becomes a pin on the left.",
             "OUT" => "Shows a signal. In a chip it becomes a pin on the right.",
-            "SPLIT" => "Takes a bus apart into single bits, or groups of 4 or 8. The lowest are at the top.",
-            "MERGE" => "Puts single bits, or groups of 4 or 8, together into a bus. The lowest are at the top.",
+            "SPLIT" => "Takes a bus apart into single bits, or groups such as bytes. The lowest are at the top.",
+            "MERGE" => "Puts single bits, or groups such as bytes, together into a bus. The lowest are at the top.",
+            Project.RomName => "Memory that is filled beforehand, with a program for example. data gives what is at address.",
             _ => string.Join(' ', NotesFor(MakePart(item))),
         };
     }
@@ -400,7 +411,7 @@ public sealed partial class Editor
 
     private TruthTable? TableOf(string chip, int width)
     {
-        if (chip is Project.RomName or Project.RamName) return null;
+        if (Project.IsMemory(chip)) return null;
         if (_tables.TryGetValue((chip, width), out var known) && known.Revision == Project.Revision) return known.Table;
         var table = TruthTable.Of(Project.ChipNamed(chip, width));
         // Too many columns would not be read by anyone.
@@ -433,7 +444,7 @@ public sealed partial class Editor
         const float line = 15;
         const float pictureHeight = 110;
         var isChip = IsChip(item);
-        var title = isChip ? Project.TitleOf(item) : NameOf(item);
+        var title = placed is not null ? ChipTitle(placed) : isChip ? Project.TitleOf(item) : NameOf(item);
         var about = Wrapped(Describe(item), CardTextWidth, _small);
         // A gate is best explained by a single bit, even if it works on many.
         var isGate = item == Chip.Nand.Name || Project.IsGate(item);
@@ -445,7 +456,7 @@ public sealed partial class Editor
         var width = Math.Max(CardTextWidth, cells.Sum() + 8) + 24;
         var pinLines = pins is null ? 0 : Math.Max(pins.Inputs.Count, pins.Outputs.Count);
         var height = 38 + about.Count * line + (table is null ? 0 : (table.Rows + 1) * line + 12) +
-                     (inside is null ? 0 : pictureHeight + 8) + (pins is null ? 0 : 24 + pinLines * line);
+                     (inside is null ? 0 : pictureHeight + 8) + (placed is not null && Project.IsMemory(item) ? CardLines * line + 8 : 0) + (pins is null ? 0 : 24 + pinLines * line);
         var x = Math.Clamp(leftwards ? at.X - width : at.X, 4, Math.Max(4, _viewport.X - width - 4));
         // On the other side of a part that has no room on its right.
         if (placed is not null && at.X + width > CanvasRight && ToScreen(new Vector2(placed.X, 0)).X - 14 - width is var other and > 0) x = other;
@@ -467,6 +478,7 @@ public sealed partial class Editor
             DrawMiniature(canvas, inside, area);
             y += pictureHeight + 8;
         }
+        if (placed is not null && Project.IsMemory(item)) y += DrawPeekLines(canvas, placed, new Vector2(x + 12, y), width - 24, line);
         if (pins is null) return;
         DrawText(canvas, "IN", new Vector2(x + 12, y + 11), InputColor, font: _bold);
         DrawText(canvas, "OUT", new Vector2(x + width - 12, y + 11), OutputColor, SKTextAlign.Right, _bold);
@@ -539,7 +551,7 @@ public sealed partial class Editor
             ("WIRES", [("drag", "From pin to pin"), ("click", "A pin, then corners, then a pin"), ("Backspace", "Take back a corner"),
                 ("drag", "A line, to move it"), ("double", "Add or remove a point"), ("right", "Color, and routing by itself")]),
             ("VIEW", [("wheel", "Zoom"), ("right-drag", "Move the view"), ("Home", "Everything in view"), ("F", "Selection in view"),
-                ("V", "Every chip opened up"), ("F7", "Grid"), ("F8", "Straight wires"), ("F9", "Snap")]),
+                ("M", "What is in RAM and ROM"), ("F7", "Grid"), ("F8", "Straight wires"), ("F9", "Snap")]),
             ("RUNNING", [("Space", "Pause and run"), ("S", "One tick"), ("=", "Faster clock"), ("−", "Slower clock"), ("F4", "Write a program for a ROM")]),
         ],
     ];

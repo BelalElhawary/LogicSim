@@ -31,9 +31,10 @@ internal sealed class Optimizer
             var feedback = Graph.IsFeedback(_netlist, _gates, component);
             foreach (var gate in component)
             {
+                if (_gates[gate].Op == OpCode.Memory) continue;
                 var a = _replacement[_gates[gate].A];
                 var b = _replacement[_gates[gate].B];
-                if (feedback) _gates[gate] = _gates[gate] with { A = a, B = b };
+                if (feedback || _gates[gate].Op == OpCode.Bit) _gates[gate] = _gates[gate] with { A = a, B = b };
                 else SimplifyNand(_netlist.FirstGate + gate, a, b);
             }
         }
@@ -45,8 +46,7 @@ internal sealed class Optimizer
             Traits = _netlist.Traits,
             Outputs = _netlist.Outputs.Select(n => _replacement[n]).ToArray(),
             Probes = _netlist.Probes.ToDictionary(p => p.Key, p => _replacement[p.Value]),
-            Deep = _netlist.Deep.Select(n => _replacement[n]).ToArray(),
-            Root = _netlist.Root,
+            Memories = _netlist.Memories.Select(m => m with { Inputs = m.Inputs.Select(n => _replacement[n]).ToArray() }).ToArray(),
         };
     }
 

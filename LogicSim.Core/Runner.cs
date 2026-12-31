@@ -66,12 +66,6 @@ public sealed class Session
         return done;
     }
 
-    /// <summary>A signal anywhere in the circuit, found with <see cref="Scope.SlotOf"/>.</summary>
-    public bool ReadSlot(int slot)
-    {
-        lock (_lock) return (_snapshot[Program.Deep[slot]] & 1) != 0;
-    }
-
     /// <summary>The value of several signals at once, lowest bit first; null reads as low.</summary>
     public ulong Read(ReadOnlySpan<Source?> sources)
     {
@@ -80,6 +74,24 @@ public sealed class Session
             for (var i = 0; i < sources.Length; i++)
                 if (sources[i] is { } source && (_snapshot[Program.RegisterOf(source)] & 1) != 0) value |= 1UL << i;
         return value;
+    }
+
+    /// <summary>
+    /// Looks into one of <see cref="VmProgram.Memories"/>: what is at a run of addresses. Returns the address
+    /// its pins ask for now, and whether it is being written there.
+    /// </summary>
+    public (int Address, bool Writing) Peek(int memory, int from, Span<ulong> into)
+    {
+        for (var i = 0; i < into.Length; i++) into[i] = _simulation.ReadCell(memory, from + i);
+
+        var port = Program.Memories[memory];
+        var address = 0;
+        lock (_lock)
+        {
+            for (var i = 0; i < port.Memory.AddressBits; i++)
+                if ((_snapshot[port.Inputs[i]] & 1) != 0) address |= 1 << i;
+            return (address, port.Memory.Writable && (_snapshot[port.Inputs[^1]] & 1) != 0);
+        }
     }
 
     public bool Read(Source source)

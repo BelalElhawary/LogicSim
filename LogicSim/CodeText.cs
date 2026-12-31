@@ -13,6 +13,9 @@ internal sealed class CodeText
     private List<int> _starts = [0];
     private (char Kind, int Caret) _last; // what was done last, so that a word typed is one step back
 
+    /// <summary>What a comment starts with.</summary>
+    public string Comment { get; set; } = ";";
+
     public string Text { get; private set; } = "";
     public int Caret { get; private set; }
     public int Anchor { get; private set; } // the other end of the selection
@@ -187,13 +190,14 @@ internal sealed class CodeText
     {
         var all = true;
         for (var line = LineOf(Start); line <= LastSelectedLine; line++)
-            all &= Line(line).TrimStart() is not { Length: > 0 } text || text[0] == ';';
+            all &= Line(line).TrimStart() is not { Length: > 0 } text || text.StartsWith(Comment, StringComparison.OrdinalIgnoreCase);
         ChangeLines(line =>
         {
             if (line.Trim().Length == 0) return line;
-            if (!all) return "; " + line;
-            var at = line.IndexOf(';');
-            return line[..at] + line[(at + (line.Length > at + 1 && line[at + 1] == ' ' ? 2 : 1))..];
+            if (!all) return Comment + " " + line;
+            var at = line.IndexOf(Comment, StringComparison.OrdinalIgnoreCase);
+            var from = at + Comment.Length;
+            return line[..at] + line[(from < line.Length && line[from] == ' ' ? from + 1 : from)..];
         });
     }
 

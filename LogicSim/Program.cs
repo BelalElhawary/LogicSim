@@ -12,11 +12,13 @@ if (args.Contains("--bench"))
 // --projects starts on the projects screen; --data <folder> keeps the projects somewhere else.
 // --scale 1.5 draws everything that much larger, instead of what the display is set to.
 // --assembler starts in the assembler, and so does a path to an .asm file, with that program.
+// --language starts in the language builder.
 // A path to a project file opens just that file.
 string? screenshot = null;
 string? path = null;
 string? program = null;
 var assembler = false;
+var build = false;
 var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LogicSim");
 var browse = false;
 float? scale = null;
@@ -28,6 +30,7 @@ for (var i = 0; i < args.Length; i++)
              float.TryParse(args[i + 1], CultureInfo.InvariantCulture, out var wanted)) (scale, i) = (wanted, i + 1);
     else if (args[i] == "--projects") browse = true;
     else if (args[i] == "--assembler") assembler = true;
+    else if (args[i] == "--language") (assembler, build) = (true, true);
     else if (EditorWindow.IsProgram(args[i])) (program, assembler) = (args[i], true);
     else path = args[i];
 }
@@ -38,7 +41,7 @@ AppDomain.CurrentDomain.UnhandledException += (_, e) => Fail(e.ExceptionObject);
 try
 {
     window = new EditorWindow(path is null ? new ProjectShelf(data) : null, path, screenshot, browse, scale,
-        data, assembler, program);
+        data, assembler, program, build);
     window.Run();
 }
 catch (Exception e)

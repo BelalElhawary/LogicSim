@@ -12,7 +12,7 @@ namespace LogicSim;
 
 /// <summary>Silk.NET window with an OpenGL context that Skia draws into.</summary>
 internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? screenshot, bool browse, float? chosenScale,
-    string data, bool startInAssembler, string? program)
+    string data, bool startInAssembler, string? program, bool build)
 {
     private const uint Rgba8 = 0x8058;
     private const int SaveEvery = 30_000; // milliseconds, while there is something to save
@@ -86,18 +86,11 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
         _assembler ??= new AssemblerView(_questions, data, path)
         {
             Leave = () => (_assembling, _held) = (false, null),
-            OpenElsewhere = OpenElsewhere,
         };
         ConnectClipboard();
         var editor = _editor;
-        _assembler.FillRom = editor.RomToFill is { } rom ? bytes => editor.LoadRom(rom, bytes) : null;
+        _assembler.FillRom = editor.RomToFill is { } rom ? bytes => editor.LoadRom(rom, bytes, _assembler.Language.AddressBytes) : null;
         (_assembling, _held) = (true, null);
-    }
-
-    private static void OpenElsewhere(string path)
-    {
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (System.ComponentModel.Win32Exception) { System.Diagnostics.Process.Start("notepad.exe", [path]); } // nothing is set up for such files
     }
 
     // These are called from native code, which an exception cannot pass through; the next frame throws it.
@@ -254,6 +247,7 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
         }
         ConnectClipboard();
         if (startInAssembler) ShowAssembler(program);
+        if (build) _assembler!.BuildLanguage();
 
         // A screenshot run plays silently: it still exercises the audio code.
         _speaker = Speaker.TryOpen(volume: screenshot is null ? 0.08f : 0);
@@ -326,6 +320,8 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
                     : selecting ? EditorKey.SelectLeft : EditorKey.Left,
                 Key.Right => control ? selecting ? EditorKey.SelectWordRight : EditorKey.WordRight
                     : selecting ? EditorKey.SelectRight : EditorKey.Right,
+                Key.Up => EditorKey.Up,
+                Key.Down => EditorKey.Down,
                 Key.Home => selecting ? EditorKey.SelectHome : EditorKey.Home,
                 Key.End => selecting ? EditorKey.SelectEnd : EditorKey.End,
                 Key.Backspace => control ? EditorKey.EraseWord : EditorKey.Backspace,
@@ -407,7 +403,7 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
             Key.Equal or Key.KeypadAdd => EditorKey.Faster,
             Key.Minus or Key.KeypadSubtract => EditorKey.Slower,
             Key.Home => EditorKey.Home,
-            Key.V => EditorKey.View,
+            Key.M => EditorKey.Memory,
             Key.Left => EditorKey.Left,
             Key.Right => EditorKey.Right,
             Key.Up => EditorKey.Up,

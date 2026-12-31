@@ -25,12 +25,20 @@ internal interface IQuestions
 /// The assembler, over the whole window: the program being written, with the bytes it turns into beside it. This
 /// part keeps the text and the files and takes the keys; the other part arranges and draws.
 /// </summary>
-internal sealed partial class AssemblerView : IDisposable
+internal sealed partial class AssemblerView
 {
     private const int LargestFile = 1_000_000;
-    private const string BuiltIn = "Example CPU";
 
-    private sealed record Memory(string? Program, string? Cpu);
+    /// <summary>The languages that come with LogicSim, each with a program to show it.</summary>
+    internal static readonly (string Name, string Title, string About)[] Examples =
+    [
+        ("cpu", "Example CPU", "Commands of one byte, with a few statements on top"),
+        ("tiny", "Tiny", "A complete language: if, while, for, functions, lists and all of arithmetic"),
+        ("registers", "Four registers", "Commands of one or two bytes, with registers A to D"),
+        ("", "Empty", "Only a name. Everything else is yours to make"),
+    ];
+
+    private sealed record Memory(string? Program, string? Cpu, string? Example = null);
 
     private readonly IQuestions _questions;
     private readonly string _memoryPath;
@@ -39,11 +47,15 @@ internal sealed partial class AssemblerView : IDisposable
     private string _saved = "";       // the text as it is on the disk
     private string _newline = "\n";
     private DateTime? _programStamp;  // when the files were last written, as far as is known here
-    private DateTime? _cpuStamp;
-    private string? _cpuProblem;
+    private DateTime? _languageStamp;
+    private string? _languageProblem;
+    private string _savedLanguage = "";
+    private bool _hasNotes;           // the language's file has comments in it, which are not kept
+    private string? _example = "cpu"; // the example in use, as long as it is one
     private long _lookAt;             // when to see whether another program changed the files
     private int _checkedRevision = -1;
     private Dictionary<int, List<Line>> _bytesOf = [];
+    private Dictionary<int, List<Step>> _stepsOf = [];
     private Dictionary<int, string> _problemOf = [];
     private string _message = "";
     private long _messageUntil;
@@ -51,10 +63,17 @@ internal sealed partial class AssemblerView : IDisposable
     public CodeText Code { get; } = new();
     public string? ProgramPath { get; private set; }
 
-    /// <summary>The configuration in use; null for the one that comes with the assembler.</summary>
-    public string? CpuPath { get; private set; }
+    /// <summary>The file of the language; null for one that has none yet, or is an example.</summary>
+    public string? LanguagePath { get; private set; }
 
-    public InstructionSet Cpu { get; private set; } = InstructionSet.FromJson(Resource("cpu.json"));
+    /// <summary>The language programs are written in, as it is now in the builder.</summary>
+    public Dialect Dialect { get; private set; } = null!;
+    public Language Language => Dialect.Language;
+    public bool LanguageDirty { get; private set; }
+    public string LanguageName => Language.Name.Trim().Length > 0 ? Language.Name : LanguagePath is null ? "New language" : Path.GetFileName(LanguagePath);
+
+    /// <summary>The language builder, while it is open. It is given all that is pressed and draws the whole window.</summary>
+    public LanguageView? Builder { get; private set; }
     public Checked Result { get; private set; } = new([], []);
     public string Message => Environment.TickCount64 < _messageUntil ? _message : "";
     public bool Dirty => Code.Text != _saved;
@@ -69,15 +88,12 @@ internal sealed partial class AssemblerView : IDisposable
     /// <summary>Back to the circuit is wanted.</summary>
     public Action Leave { get; set; } = () => { };
 
-    /// <summary>Shows a file in whatever the user edits such files with.</summary>
-    public Action<string> OpenElsewhere { get; set; } = _ => { };
-
     /// <summary>The bytes are complete, and the ROM can have them.</summary>
-    public bool Ready => _cpuProblem is null && Result.Problems.Count == 0 && Result.Program.Count > 0;
+    public bool Ready => _languageProblem is null && Result.Problems.Count == 0 && Result.Program.Count > 0;
 
     /// <param name="folder">Where to remember what was open.</param>
     /// <param name="program">What to open; null for what was open last, or else an example.</param>
-    /// <param name="cpu">The configuration; null for the cpu.json beside the program.</param>
+    /// <param name="cpu">The file of the language; null for the one beside the program.</param>
     public AssemblerView(IQuestions questions, string folder, string? program = null, string? cpu = null)
     {
         _questions = questions;
@@ -86,10 +102,11 @@ internal sealed partial class AssemblerView : IDisposable
         if (last?.Program is { } path && !File.Exists(path)) last = null;
         if (last?.Cpu is { } gone && !File.Exists(gone)) last = last with { Cpu = null };
 
-        Code.Load(Resource("demo.asm"));
+        UseExample(last is { Cpu: null, Example: { } example } && Examples.Any(e => e.Name == example) ? example : "cpu");
+        Code.Load(ExampleProgram(_example!));
         _saved = Code.Text;
         if ((program ?? last?.Program) is { } wanted) Load(wanted);
-        if ((cpu ?? last?.Cpu) is { } chosen) UseCpu(chosen);
+        if ((cpu ?? last?.Cpu) is { } chosen) UseLanguage(chosen);
         StartAtFirstCommand();
     }
 
@@ -101,7 +118,7 @@ internal sealed partial class AssemblerView : IDisposable
         ShowCaret();
     }
 
-    private static string Resource(string name)
+    internal static string Resource(string name)
     {
         using var stream = typeof(AssemblerView).Assembly.GetManifestResourceStream(name)
                            ?? throw new InvalidOperationException($"{name} is missing.");
@@ -122,6 +139,7 @@ internal sealed partial class AssemblerView : IDisposable
     public void Update()
     {
         while (_later.TryDequeue(out var action)) action();
+        Builder?.Update();
         if (Environment.TickCount64 >= _lookAt) LookAtFiles();
         Recheck();
     }
@@ -130,10 +148,27 @@ internal sealed partial class AssemblerView : IDisposable
     {
         if (_checkedRevision == Code.Revision) return;
         _checkedRevision = Code.Revision;
-        Result = Assembler.Check(Code.Text, Cpu);
+        Result = Assembler.Check(Code.Text, Dialect, ProgramPath is null ? null : Beside);
         _bytesOf = Result.Program.GroupBy(l => l.Number).ToDictionary(g => g.Key, g => g.ToList());
+        _stepsOf = Result.Steps.GroupBy(s => s.Number).ToDictionary(g => g.Key, g => g.ToList());
         _problemOf = Result.Problems.Where(p => p.Number > 0).GroupBy(p => p.Number)
             .ToDictionary(g => g.Key, g => g.First().Message[(g.First().Message.IndexOf(": ", StringComparison.Ordinal) + 2)..]);
+    }
+
+    // A file that a program puts in itself is looked for beside it.
+    private string Beside(string name) => Read(Path.Combine(FolderOf(ProgramPath)!, name));
+
+    /// <summary>A line without its comment.</summary>
+    private string CodeOf(string line) => line[..Dialect.Lexer.CodeEnd(line)];
+
+    /// <summary>Takes a language into use, whatever is wrong with it.</summary>
+    private void Speak(Language language)
+    {
+        Dialect = new Dialect(language);
+        Code.Comment = language.Comment.Trim().Length == 0 ? ";" : language.Comment.Trim();
+        _languageProblem = Dialect.Problems is [var first, ..] ? $"Language: {first.Text}" : null;
+        Listed = [.. language.Commands.Select(c => (c.Write, c.About, (CommandRule?)c)), .. language.Statements.Select(s => (s.Write, s.About, (CommandRule?)null))];
+        _checkedRevision = -1;
     }
 
     // ---- files ----------------------------------------------------------------------------
@@ -168,49 +203,84 @@ internal sealed partial class AssemblerView : IDisposable
             Tell($"Cannot open it: {e.Message}");
             return false;
         }
-        UseCpuBeside();
+        UseLanguageBeside();
         Remember();
         StartAtFirstCommand();
         return true;
     }
 
-    private void UseCpuBeside()
+    private void UseLanguageBeside()
     {
-        if (ProgramPath is null) return;
-        var beside = Path.Combine(Path.GetDirectoryName(ProgramPath)!, "cpu.json");
-        if (File.Exists(beside)) UseCpu(beside);
+        if (ProgramPath is not null && Language.FileFor(ProgramPath) is { } beside && beside != LanguagePath && MayLeaveLanguage()) UseLanguage(beside);
     }
 
-    private void UseCpu(string path)
+    private void UseLanguage(string path)
     {
-        CpuPath = Path.GetFullPath(path);
-        ReadCpu();
+        LanguagePath = Path.GetFullPath(path);
+        _example = null;
+        ReadLanguage();
         Remember();
     }
 
-    // With a mistake in the file, the CPU as it was stays, but nothing is copied until the file is right again.
-    private void ReadCpu()
+    /// <summary>One of the examples, as a new language that has no file yet.</summary>
+    private void UseExample(string name)
+    {
+        var language = name.Length == 0 ? new Language { Name = "My language" } : Language.FromJson(Resource($"{name}.json"));
+        Speak(language);
+        (_example, LanguagePath, _languageStamp, _savedLanguage, LanguageDirty, _hasNotes) = (name, null, null, language.ToJson(), false, false);
+        Remember();
+    }
+
+    private static string ExampleProgram(string name) => name.Length == 0 ? "" : Resource(name == "cpu" ? "demo.asm" : $"{name}.asm");
+
+    /// <summary>Starts a new language from an example. The program goes with it, if there was only an example there as well.</summary>
+    private void StartLanguage(string name)
+    {
+        if (!MayLeaveLanguage()) return;
+        var untouched = ProgramPath is null && !Dirty;
+        UseExample(name);
+        Builder?.Show(Language);
+        if (!untouched) return;
+        Code.Load(ExampleProgram(name));
+        _saved = Code.Text;
+        StartAtFirstCommand();
+    }
+
+    // With a mistake in the file, the language as it was stays, but nothing is copied until the file is right again.
+    private void ReadLanguage()
     {
         try
         {
-            var stamp = StampOf(CpuPath);
-            Cpu = InstructionSet.FromJson(Read(CpuPath!));
-            _cpuProblem = null;
-            _cpuStamp = stamp;
+            var stamp = StampOf(LanguagePath);
+            var text = Read(LanguagePath!);
+            var language = Language.Read(text);
+            Speak(language);
+            (_savedLanguage, _languageStamp, LanguageDirty, _hasNotes) = (language.ToJson(), stamp, false, HasNotes(text));
+            Builder?.Show(language);
         }
         catch (Exception e) when (IsFileProblem(e) || e is AssemblyException or JsonException)
         {
-            _cpuProblem = $"{Path.GetFileName(CpuPath)}: {e.Message}";
-            if (e is AssemblyException or JsonException) _cpuStamp = StampOf(CpuPath); // else it is tried again
+            _languageProblem = $"{Path.GetFileName(LanguagePath)}: {e.Message}";
+            if (e is AssemblyException or JsonException) _languageStamp = StampOf(LanguagePath); // else it is tried again
         }
         _checkedRevision = -1;
+    }
+
+    private static bool HasNotes(string json)
+    {
+        try
+        {
+            JsonDocument.Parse(json, new JsonDocumentOptions { AllowTrailingCommas = true }).Dispose();
+            return false;
+        }
+        catch (JsonException) { return true; }
     }
 
     /// <summary>Takes over what another program wrote, unless that would lose what was typed here.</summary>
     private void LookAtFiles()
     {
         _lookAt = Environment.TickCount64 + 1000;
-        if (CpuPath is not null && StampOf(CpuPath) != _cpuStamp) ReadCpu();
+        if (LanguagePath is not null && !LanguageDirty && StampOf(LanguagePath) != _languageStamp) ReadLanguage();
         if (ProgramPath is null || Dirty || StampOf(ProgramPath) is not { } stamp || stamp == _programStamp) return;
         try
         {
@@ -241,7 +311,18 @@ internal sealed partial class AssemblerView : IDisposable
     }
 
     /// <summary>Asks what is to happen to unsaved changes when all of LogicSim closes. False if it is to stay open.</summary>
-    public bool MayClose() => MayLeave();
+    public bool MayClose() => MayLeave() && MayLeaveLanguage();
+
+    private bool MayLeaveLanguage()
+    {
+        if (!LanguageDirty) return true;
+        return _questions.AskKeep($"Save the changes to the language {LanguageName}?") switch
+        {
+            true => SaveLanguage(false),
+            false => true,
+            null => false,
+        };
+    }
 
     private void New()
     {
@@ -279,7 +360,8 @@ internal sealed partial class AssemblerView : IDisposable
         }
         var moved = path != ProgramPath;
         (_saved, ProgramPath, _programStamp) = (Code.Text, path, StampOf(path));
-        if (moved && CpuPath is null) UseCpuBeside();
+        _checkedRevision = -1; // what it includes can be found now, or is somewhere else
+        if (moved && LanguagePath is null && !LanguageDirty) UseLanguageBeside();
         Remember();
         Tell($"Saved {ProgramName}.");
         return true;
@@ -287,25 +369,57 @@ internal sealed partial class AssemblerView : IDisposable
 
     private void ChooseCpu()
     {
-        if (_questions.AskOpen("Choose the CPU", "json", FolderOf(CpuPath ?? ProgramPath)) is { } path) UseCpu(path);
+        if (_questions.AskOpen("Choose the language", "json", FolderOf(LanguagePath ?? ProgramPath)) is { } path && MayLeaveLanguage()) UseLanguage(path);
     }
 
-    private void EditCpu()
+    private bool SaveLanguage(bool elsewhere)
     {
-        if (CpuPath is null) // the built-in one cannot be changed, but a copy can
+        var path = LanguagePath;
+        if (path is null || elsewhere)
         {
-            var suggested = Path.Combine(FolderOf(ProgramPath) ?? "", "cpu.json");
-            if (_questions.AskSave("Save a copy of the example CPU to change", "json", suggested) is not { } path) return;
-            try { ProgramFiles.WriteSafely(path, Resource("cpu.json")); }
-            catch (Exception e) when (IsFileProblem(e))
-            {
-                Tell($"Not saved: {e.Message}");
-                return;
-            }
-            UseCpu(path);
+            path = _questions.AskSave("Save the language", "json", LanguagePath ?? Path.Combine(FolderOf(ProgramPath) ?? "", "cpu.json"));
+            if (path is null) return false;
+            path = Path.GetFullPath(path);
         }
-        OpenElsewhere(CpuPath!);
-        Tell("Save the file there, and the change shows up here.");
+        else if (StampOf(path) is { } stamp && stamp != _languageStamp &&
+                 !_questions.AskSure($"{Path.GetFileName(path)} was changed by another program.\n\nSave over those changes?")) return false;
+        if (_hasNotes && path == LanguagePath && !_questions.AskSure($"The notes in {Path.GetFileName(path)}, which start with //, are not kept.\n\nSave without them?")) return false;
+        var json = Language.ToJson();
+        try { ProgramFiles.WriteSafely(path, json); }
+        catch (Exception e) when (IsFileProblem(e))
+        {
+            Tell($"Not saved: {e.Message}");
+            return false;
+        }
+        (LanguagePath, _example, _savedLanguage, _languageStamp, LanguageDirty, _hasNotes) = (path, null, json, StampOf(path), false, false);
+        Remember();
+        Tell($"Saved {Path.GetFileName(path)}.");
+        return true;
+    }
+
+    /// <summary>Opens the builder over the program. What is changed there is in use at once.</summary>
+    public void BuildLanguage()
+    {
+        if (Builder is not null) return;
+        _drag = Drag.None;
+        Builder = new LanguageView(Language)
+        {
+            ReadClipboard = () => ReadClipboard(), WriteClipboard = text => WriteClipboard(text),
+            Changed = language =>
+            {
+                Speak(language);
+                LanguageDirty = language.ToJson() != _savedLanguage;
+            },
+            Leave = () => _later.Enqueue(() =>
+            {
+                Builder?.Dispose();
+                Builder = null;
+            }),
+            Start = name => _later.Enqueue(() => StartLanguage(name)),
+            Open = () => _later.Enqueue(ChooseCpu),
+            Save = elsewhere => _later.Enqueue(() => SaveLanguage(elsewhere)),
+            FileState = () => (LanguagePath is null ? "" : Path.GetFileName(LanguagePath), LanguageDirty, LanguageDirty || LanguagePath is null, Message),
+        };
     }
 
     private void PutInRom()
@@ -325,7 +439,7 @@ internal sealed partial class AssemblerView : IDisposable
             GoToProblem();
             return;
         }
-        WriteClipboard(Assembler.ToHex(Result.Program));
+        WriteClipboard(Assembler.ToHex(Result.Program, Language.AddressBytes));
         Tell($"Copied {Count(Result.Program.Count)}, for Paste hex in a ROM.");
     }
 
@@ -340,7 +454,7 @@ internal sealed partial class AssemblerView : IDisposable
         if (ProgramPath is null && !Save(false)) return;
         try
         {
-            var (hex, binary) = ProgramFiles.Write(ProgramPath!, Result.Program);
+            var (hex, binary) = ProgramFiles.Write(ProgramPath!, Result.Program, Language.AddressBytes);
             Tell($"Wrote {Path.GetFileName(hex)} and {Path.GetFileName(binary)} beside the program.");
         }
         catch (Exception e) when (IsFileProblem(e)) { Tell($"Not written: {e.Message}"); }
@@ -351,7 +465,9 @@ internal sealed partial class AssemblerView : IDisposable
     /// <summary>A program or a configuration that was dropped on the window.</summary>
     public void DropFile(string path) => _later.Enqueue(() =>
     {
-        if (Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)) UseCpu(path);
+        if (Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)) {
+            if (MayLeaveLanguage()) UseLanguage(path);
+        }
         else if (MayLeave()) Load(path);
     });
 
@@ -366,7 +482,7 @@ internal sealed partial class AssemblerView : IDisposable
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_memoryPath)!);
-            File.WriteAllText(_memoryPath, JsonSerializer.Serialize(new Memory(ProgramPath, CpuPath)));
+            File.WriteAllText(_memoryPath, JsonSerializer.Serialize(new Memory(ProgramPath, LanguagePath, _example)));
         }
         catch (Exception e) when (IsFileProblem(e)) { } // only a convenience
     }
@@ -374,23 +490,39 @@ internal sealed partial class AssemblerView : IDisposable
     /// <summary>After a crash: puts what was not saved yet beside what is remembered. Returns where, or null.</summary>
     public string? Rescue()
     {
-        if (!Dirty) return null;
-        var path = Path.Combine(Path.GetDirectoryName(_memoryPath)!, $"rescued {DateTime.Now:yyyy-MM-dd HHmmss}.asm");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, Code.Text);
-        return path;
+        var kept = new List<string>();
+        void Keep(string kind, string text)
+        {
+            var path = Path.Combine(Path.GetDirectoryName(_memoryPath)!, $"rescued {DateTime.Now:yyyy-MM-dd HHmmss}.{kind}");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+            kept.Add(path);
+        }
+        if (Dirty) Keep("asm", Code.Text);
+        if (LanguageDirty) Keep("json", Language.ToJson());
+        return kept.Count == 0 ? null : string.Join(" and ", kept);
     }
 
     // ---- keys -----------------------------------------------------------------------------
 
     public void TextInput(char character)
     {
+        if (Builder is not null)
+        {
+            Builder.TextInput(character);
+            return;
+        }
         Code.Type(character);
         ShowCaret();
     }
 
     public void KeyDown(Key key, bool control, bool shift)
     {
+        if (Builder is not null)
+        {
+            Builder.KeyDown(key, control, shift);
+            return;
+        }
         if (control)
             switch (key)
             {
@@ -426,6 +558,7 @@ internal sealed partial class AssemblerView : IDisposable
                 case Key.F5: _later.Enqueue(PutInRom); return;
                 case Key.Escape or Key.F4: _later.Enqueue(Leave); return;
                 case Key.F8: GoToProblem(); return;
+                case Key.F2: BuildLanguage(); return;
                 case Key.Left: Code.MoveTo(Code.HasSelection && !shift ? Code.Start : Code.Caret - 1, shift); break;
                 case Key.Right: Code.MoveTo(Code.HasSelection && !shift ? Code.End : Code.Caret + 1, shift); break;
                 case Key.Up: MoveLines(-1, shift); return;
@@ -480,18 +613,50 @@ internal sealed partial class AssemblerView : IDisposable
     private void GoToLine(int line)
     {
         var text = Code.Line(line);
-        Code.Select(Code.StartOf(line) + text.Length - text.TrimStart().Length, Code.StartOf(line) + text.Split(';')[0].TrimEnd().Length);
+        Code.Select(Code.StartOf(line) + text.Length - text.TrimStart().Length, Code.StartOf(line) + CodeOf(text).TrimEnd().Length);
         ShowCaret();
     }
 
-    /// <summary>Puts a command from the list on a line of its own below the caret, or on this one if it is empty.</summary>
-    private void Write(string command)
+    /// <summary>
+    /// Puts something from the list on a line of its own below the caret, or on this one if it is empty, with the
+    /// caret where its first hole is.
+    /// </summary>
+    private void Write(string write)
     {
         var line = Code.CaretLine;
-        var free = Code.Line(line).Trim().Length == 0;
+        var before = Code.Line(line);
+        var free = before.Trim().Length == 0;
+        var indent = free && before.Length > 0 ? before : before.Length > before.TrimStart().Length || free ? before[..(before.Length - before.TrimStart().Length)] : "";
+        if (indent.Length == 0 && (free || before.Contains(':'))) indent = new string(' ', CodeText.TabWidth);
         if (free) Code.Select(Code.StartOf(line), Code.EndOf(line));
         else Code.MoveTo(Code.EndOf(line), false);
-        Code.Insert((free ? "" : "\n") + new string(' ', CodeText.TabWidth) + command + (Cpu.Commands[command].Value ? " " : ""));
+
+        var text = new System.Text.StringBuilder(free ? "" : "\n").Append(indent);
+        var hole = -1;
+        for (var at = 0; at < write.Length; at++)
+            if (string.CompareOrdinal(write, at, "...", 0, 3) == 0)
+            {
+                while (text[^1] == ' ') text.Length--;
+                text.Append('\n').Append(indent).Append(new string(' ', CodeText.TabWidth / 2)).Append('\n').Append(indent);
+                at += 2;
+                while (at + 1 < write.Length && write[at + 1] == ' ') at++;
+            }
+            else if (at + 1 < write.Length && write[at] is '{' or '}' && write[at + 1] == write[at]) text.Append(write[at++]);
+            else if (write[at] == '{' && write.IndexOf('}', at) is var close and > 0)
+            {
+                if (hole < 0) hole = text.Length;
+                at = close;
+            }
+            else text.Append(write[at]);
+        var start = Code.Start;
+        Code.Insert(text.ToString());
+        if (hole >= 0) Code.MoveTo(start + hole, false);
         ShowCaret();
+    }
+
+    public override void Dispose()
+    {
+        Builder?.Dispose();
+        base.Dispose();
     }
 }

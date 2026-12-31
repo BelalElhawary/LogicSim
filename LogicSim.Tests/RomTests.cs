@@ -8,11 +8,11 @@ public class RomTests
     [Fact]
     public void EveryAddressGivesItsByte()
     {
-        var bytes = new byte[Rom.Size];
+        var bytes = new byte[256];
         new Random(1).NextBytes(bytes.AsSpan(0, 200)); // the rest stays zero
         var simulation = new Simulation(Compiler.Compile(Rom.Build(bytes)));
 
-        for (var address = 0; address < Rom.Size; address++)
+        for (var address = 0; address < 256; address++)
         {
             for (var i = 0; i < 8; i++) simulation.SetInput(i, (address >> i & 1) != 0);
             simulation.Step();

@@ -9,6 +9,7 @@ namespace LogicSim;
 public sealed partial class Editor
 {
     private const int LabelLimit = 24;
+    private const int NumberLimit = 100;  // 64 bits written out, with room for a _ here and there
 
     // Both found when compiling.
     private Dictionary<int, Wire> _labelDrivers = []; // for each label that carries a signal, the wire it comes from
@@ -71,16 +72,16 @@ public sealed partial class Editor
     private void AskConstant(Node node) => _dialog = new Dialog
     {
         Title = "Which value should it always give?", ConfirmText = "Set", HasText = true, Text = $"{node.Value}",
-        Placeholder = "200, 0xC8 or 0b11001000",
+        Placeholder = "200, 0xC8 or 0b11001000", Limit = NumberLimit,
         Submit = text =>
         {
             if (Canvas.Find(node.Id) is not { } constant) return null;
             if (!TryNumber(text, out var value)) return "Type a number such as 200, 0xC8 or 0b11001000.";
-            if (value >> constant.Width != 0)
+            if (value > Node.Highest(constant.Width))
             {
                 // Nothing depends on how wide it is yet, so it can grow to hold the number.
-                var wider = Node.Widths.FirstOrDefault(w => value >> w == 0);
-                if (wider == 0 || IsWired(constant)) return $"With {constant.Width} bit{(constant.Width == 1 ? "" : "s")} it can be 0 to {(1UL << constant.Width) - 1}.";
+                var wider = Node.Widths.FirstOrDefault(w => value <= Node.Highest(w));
+                if (wider == 0 || IsWired(constant)) return $"With {constant.Width} bit{(constant.Width == 1 ? "" : "s")} it can be 0 to {Node.Highest(constant.Width)}.";
                 constant.Width = wider;
             }
             SetConstant(constant, value);
@@ -124,7 +125,7 @@ public sealed partial class Editor
     /// <summary>Whether a constant or label that nothing is wired to yet can become as wide as what it is wired to.</summary>
     private bool CanBecome(Node node, int width) => node.Kind switch
     {
-        NodeKind.Constant => !IsWired(node) && node.Value >> width == 0,
+        NodeKind.Constant => !IsWired(node) && node.Value <= Node.Highest(width),
         NodeKind.Label => !IsWired(node) && !Namesakes(node).Any(IsWired),
         _ => false,
     };
@@ -153,7 +154,7 @@ public sealed partial class Editor
 
     private Vector2 LabelSize(Node node) => new(Math.Max(40, _font.MeasureText(node.Label)) + 30, 26);
 
-    private static Vector2 ConstantSize(Node node) => new(((1UL << node.Width) - 1).ToString().Length * 8 + 34, 28);
+    private static Vector2 ConstantSize(Node node) => new(Node.Highest(node.Width).ToString().Length * 8 + 34, 28);
 
     private void DrawConstant(SKCanvas canvas, Node node, SKRect rect, bool selected)
     {

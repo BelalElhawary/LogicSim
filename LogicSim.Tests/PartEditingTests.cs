@@ -235,6 +235,57 @@ public sealed class PartEditingTests : IDisposable
     }
 
     [Fact]
+    public void EveryBitOfAWideInputCanBeClicked()
+    {
+        var input = Place("input", 300, 200);
+        Press("side.width.64");
+        Press("side.bits");
+        var output = Place("output", 300, 400);
+        Press("side.width.64");
+        Join(input, 0, output, 0);
+        Assert.Single(Canvas.Wires);
+        var expected = 0UL;
+        foreach (var bit in new[] { 0, 15, 16, 31, 32, 40, 63 })
+        {
+            Click(_editor.ToScreen(_editor.BitPosition(input, bit)));
+            Assert.Equal(expected |= 1UL << bit, input.Value);
+        }
+        Draw();
+        _editor.Session.Advance(1, 500);
+        Assert.Equal(expected, _editor.ValueOf(output));
+        Assert.Equal(64, Enumerable.Range(0, 64).Select(b => _editor.BitPosition(input, b)).Distinct().Count());
+
+        Click(Middle(input) + new Vector2(0, 60));
+        Press("side.width.32"); // what no longer fits is gone
+        Assert.Equal(expected & 0xFFFF_FFFF, Canvas.Find(input.Id)!.Value);
+    }
+
+    [Theory, InlineData("4294967295", 32), InlineData("4294967296", 64), InlineData("18446744073709551615", 64), InlineData("0xFFFFFFFFFFFFFFFF", 64),
+     InlineData("0b1000000000000000000000000000000000000000000000000000000000000000", 64)]
+    public void AConstantHoldsUpTo64Bits(string number, int width)
+    {
+        var constant = Constant(number, 300, 200);
+        Assert.Equal(width, constant.Width);
+        Assert.True(Editor.TryNumber(number, out var value));
+        Assert.Equal(value, constant.Value);
+        Assert.Equal(value, Project.Deserialize(_editor.Project.Serialize()).Canvas.Nodes[0].Value);
+        Draw();
+    }
+
+    [Fact]
+    public void AWideSplitStartsWithAPinForEachByte()
+    {
+        var split = Place("split", 300, 200);
+        Press("side.width.64");
+        Assert.Equal(8, _editor.Project.PinsOf(split).Outputs.Count);
+        Press("side.group.32");
+        Assert.Equal(2, _editor.Project.PinsOf(split).Outputs.Count);
+        Press("side.group.1"); // still there for whoever wants it
+        Assert.Equal(64, _editor.Project.PinsOf(split).Outputs.Count);
+        Draw();
+    }
+
+    [Fact]
     public void SplitWorksInGroupsOfBits()
     {
         var split = Place("split", 300, 200);

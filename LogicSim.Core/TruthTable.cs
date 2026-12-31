@@ -62,7 +62,7 @@ public sealed class TruthTable
     private static bool IsSmall(Chip chip)
     {
         var left = MostGates;
-        bool Count(Chip inside) => inside.IsPrimitive ? --left >= 0 : inside.Parts.All(p => Count(p.Type));
+        bool Count(Chip inside) => inside.IsPrimitive ? --left >= 0 : inside.Memory is null && inside.Parts.All(p => Count(p.Type));
         return Count(chip);
     }
 }

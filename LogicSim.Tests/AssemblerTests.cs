@@ -5,10 +5,10 @@ namespace LogicSim.Tests;
 
 public class AssemblerTests
 {
-    private static readonly InstructionSet Set = InstructionSet.FromJson("""
+    private static readonly Dialect Set = new(Language.FromJson("""
         { "start": ["NOP"], "commands": {
             "NOP": { "code": 0 }, "LDI": { "code": 1, "value": true }, "OUT": { "code": 7 } } }
-        """);
+        """));
 
     [Fact]
     public void TurnsCommandsNamesAndLabelsIntoBytes()
@@ -32,6 +32,6 @@ public class AssemblerTests
 
     [Fact]
     public void RefusesTwoCommandsWithOneCode() =>
-        Assert.Throws<AssemblyException>(() => InstructionSet.FromJson(
+        Assert.Throws<AssemblyException>(() => Language.FromJson(
             """{ "commands": { "A": { "code": 1 }, "B": { "code": 1 } } }"""));
 }

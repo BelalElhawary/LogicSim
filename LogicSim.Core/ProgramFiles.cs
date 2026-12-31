@@ -5,10 +5,10 @@ namespace LogicSim.Asm;
 /// <summary>What is written for a program: text for "Paste hex", and the bytes as they are.</summary>
 public static class ProgramFiles
 {
-    public static (string Hex, string Binary) Write(string path, IReadOnlyList<Line> program)
+    public static (string Hex, string Binary) Write(string path, IReadOnlyList<Line> program, int addressBytes = 1)
     {
         var (hex, binary) = (Path.ChangeExtension(path, ".hex"), Path.ChangeExtension(path, ".bin"));
-        File.WriteAllText(hex, Assembler.ToHex(program) + "\n");
+        File.WriteAllText(hex, Assembler.ToHex(program, addressBytes) + "\n");
         File.WriteAllBytes(binary, [.. program.Select(l => l.Byte)]);
         return (hex, binary);
     }

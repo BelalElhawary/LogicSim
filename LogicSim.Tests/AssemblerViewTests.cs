@@ -78,7 +78,7 @@ public sealed class AssemblerViewTests : IDisposable
     [Fact]
     public void ChecksEveryLineAndKeepsTheAddresses()
     {
-        var set = InstructionSet.FromJson(Cpu);
+        var set = new Dialect(Language.FromJson(Cpu));
         var (program, problems) = Assembler.Check("LDI 99\nend: OUT\n,\nJMP end\n.byte 1, x, 3\nLDI end", set);
         Assert.Equal([1, 3, 4, 5], problems.Select(p => p.Number));
         Assert.Equal("00 00 70 00 01 00 03 12", Assembler.ToHex(program));
@@ -88,11 +88,11 @@ public sealed class AssemblerViewTests : IDisposable
     [Theory]
     [InlineData("""{ "commands": null, "start": null }""")]
     [InlineData("{}")]
-    public void ACpuWithoutCommandsIsNoCrash(string json) => Assert.Empty(InstructionSet.FromJson(json).Commands);
+    public void ACpuWithoutCommandsIsNoCrash(string json) => Assert.Empty(Language.FromJson(json).Commands);
 
     [Fact]
     public void ACommandWithoutACodeIsAProblem() =>
-        Assert.Throws<AssemblyException>(() => InstructionSet.FromJson("""{ "commands": { "NOP": null } }"""));
+        Assert.Throws<AssemblyException>(() => Language.FromJson("""{ "commands": { "NOP": null } }"""));
 
     // ---- the text --------------------------------------------------------------------------
 
@@ -303,7 +303,7 @@ public sealed class AssemblerViewTests : IDisposable
         Thread.Sleep(1050);
         Draw(view);
         Assert.False(view.Ready);
-        Assert.Contains("HLT", view.Cpu.Commands.Keys);
+        Assert.Contains("HLT", view.Language.Commands.Select(c => c.Write));
         Assert.Equal("HLT\nHLT", view.Code.Text);
         Assert.False(view.Dirty);
     }
@@ -317,7 +317,7 @@ public sealed class AssemblerViewTests : IDisposable
         using (var again = View())
         {
             Assert.Equal(path, again.ProgramPath);
-            Assert.Equal(At("cpu.json"), again.CpuPath);
+            Assert.Equal(At("cpu.json"), again.LanguagePath);
         }
         File.Delete(path);
         using var example = View();
@@ -326,18 +326,90 @@ public sealed class AssemblerViewTests : IDisposable
     }
 
     [Fact]
-    public void EditingTheExampleCpuMakesACopy()
+    public void ChangingTheLanguageIsInUseAtOnceAndAsksBeforeItIsLost()
     {
-        var opened = "";
         using var view = View();
-        view.OpenElsewhere = path => opened = path;
-        Click(view, "cpu.edit"); // called off
-        Assert.Null(view.CpuPath);
-        _answers.File = At("mine.json");
+        Assert.False(view.LanguageDirty);
         Click(view, "cpu.edit");
-        Assert.Equal(At("mine.json"), opened);
-        Assert.Equal(At("mine.json"), view.CpuPath);
+        view.Builder!.Language.Commands[0].About = "";
+        view.Builder.Choose(LanguageView.Section.Commands, 7); // OUT
+        view.MouseDown(view.Builder.PositionOf("write"), false);
+        view.MouseUp();
+        foreach (var c in "PUT") view.TextInput(c);
+        view.Update();
+        Assert.True(view.LanguageDirty);
+        Assert.False(view.Ready); // the program still says OUT
+        Assert.False(view.MayClose());
+        _answers.File = At("mine.json"); // it has no file of its own yet
+        Press(view, Key.S, control: true);
+        Assert.False(view.LanguageDirty);
+        Assert.True(view.MayClose());
+        Assert.Equal(At("mine.json"), view.LanguagePath);
+        Assert.Contains(Language.FromJson(File.ReadAllText(At("mine.json"))).Commands, c => c.Write == "OUTPUT");
+        Press(view, Key.Escape); // out of the field
+        Press(view, Key.Escape); // and back to the program
+        Assert.Null(view.Builder);
+    }
+
+    [Fact]
+    public void StartingALanguageBringsItsProgram()
+    {
+        using var view = View();
+        view.BuildLanguage();
+        view.Builder!.Start("tiny");
+        view.Update();
         Assert.True(view.Ready);
+        Assert.Contains("function prime(n)", view.Code.Text);
+        Assert.Null(view.LanguagePath);
+        view.Dispose();
+        using var again = View();
+        Assert.Equal("Tiny", again.LanguageName); // it is remembered
+
+        // But never in place of what was written.
+        Type(again, "x");
+        var text = again.Code.Text;
+        again.BuildLanguage();
+        again.Builder!.Start("registers");
+        again.Update();
+        Assert.Equal(text, again.Code.Text);
+    }
+
+    [Fact]
+    public void NotesInALanguageAreNotLostWithoutAsking()
+    {
+        var path = Put("cpu.json", "// mine\n" + Cpu);
+        using var view = View(Put("a.asm", "OUT"));
+        view.BuildLanguage();
+        view.Builder!.Choose(LanguageView.Section.Commands, 0);
+        view.MouseDown(view.Builder.PositionOf("duplicate"), false);
+        view.MouseUp();
+        Press(view, Key.S, control: true);
+        Assert.StartsWith("// mine", File.ReadAllText(path));
+        _answers.Sure = true;
+        Press(view, Key.S, control: true);
+        Assert.Contains("NOP2", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AStatementFromTheListIsWrittenOutInFull()
+    {
+        using var view = View(Put("a.asm", ""), Put("b.json", Language.FromJson(AssemblerView.Resource("tiny.json")).ToJson()));
+        Click(view, "LD");
+        Type(view, "5");
+        view.Code.MoveTo(view.Code.Text.Length, false);
+        view.Scroll(0, false);
+        Assert.Equal("        LD 5", view.Code.Text);
+    }
+
+    [Fact]
+    public void IncludesWhatIsBesideTheProgram()
+    {
+        Put("cpu.json", Cpu);
+        Put("more.asm", "five = 5\nOUT");
+        using var view = View(Put("a.asm", ".include \"more.asm\"\nLDI five"));
+        Assert.True(view.Ready);
+        Click(view, "copy");
+        Assert.Equal("00 70 15", _clipboard);
     }
 
     [Fact]
@@ -354,7 +426,7 @@ public sealed class AssemblerViewTests : IDisposable
         view.DropFile(At("nowhere.json"));
         Draw(view);
         Assert.False(view.Ready);
-        Assert.NotEmpty(view.Cpu.Commands);
+        Assert.NotEmpty(view.Language.Commands);
     }
 
     [Fact]
@@ -378,7 +450,7 @@ public sealed class AssemblerViewTests : IDisposable
         _answers.Keep = false;
         using var view = View();
         Key[] keys = [Key.Left, Key.Right, Key.Up, Key.Down, Key.Home, Key.End, Key.PageUp, Key.PageDown, Key.Backspace, Key.Delete, Key.Enter,
-            Key.Tab, Key.A, Key.C, Key.X, Key.V, Key.Z, Key.Y, Key.N, Key.O, Key.S, Key.E, Key.Slash, Key.Equal, Key.Minus, Key.F5, Key.F8, Key.Escape];
+            Key.Tab, Key.A, Key.C, Key.X, Key.V, Key.Z, Key.Y, Key.N, Key.O, Key.S, Key.E, Key.Slash, Key.Equal, Key.Minus, Key.F2, Key.F5, Key.F8, Key.Escape];
         const string letters = "LDIOUTx19 ;:=,.\t\"é";
         for (var step = 0; step < 4000; step++)
         {

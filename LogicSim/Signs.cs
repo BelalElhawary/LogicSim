@@ -44,7 +44,7 @@ public sealed partial class Editor
         using var beads = SKPathEffect.CreateDash([0.1f, apart], apart - moved);
         _stroke.PathEffect = beads;
         // On a thin line they stand out from it; in a bus they run inside.
-        DrawLines(canvas, path, width == 4 ? Card : Mix(color, SKColors.Black, 0.25f), width == 1 ? 5.5f : width == 4 ? 2.8f : 3.6f);
+        DrawLines(canvas, path, width is 4 or 64 ? Card : Mix(color, SKColors.Black, 0.25f), width == 1 ? 5.5f : width == 4 ? 2.8f : 3.6f);
         _stroke.PathEffect = null;
     }
 
@@ -70,12 +70,16 @@ public sealed partial class Editor
             var width = WidthOf(wire);
             if (width == 1 || shown.Contains((wire.From, wire.FromPin))) continue;
             // As wide as its largest value, so that it stays put while counting.
-            var room = font.MeasureText(Written((1UL << width) - 1, width)) + 8 * scale;
-            if (PlaceFor(_router[wire].Points, room, height, taken, visible) is not { } place) continue;
+            var room = font.MeasureText(Written(Node.Highest(width), width)) + 8 * scale;
+            var value = ReadWire(wire);
+            var spot = PlaceFor(_router[wire].Points, room, height, taken, visible);
+            // That is a lot of room for many bits; most of the time what is there now needs far less.
+            if (spot is null && width > 16)
+                spot = PlaceFor(_router[wire].Points, font.MeasureText(Written(value, width)) + 8 * scale, height, taken, visible);
+            if (spot is not { } place) continue;
 
             shown.Add((wire.From, wire.FromPin));
             taken.Add(place);
-            var value = ReadWire(wire);
             var color = ColorOf(wire, value != 0);
             _fill.Color = Card;
             canvas.DrawRoundRect(place, 3 * scale, 3 * scale, _fill);
@@ -337,7 +341,13 @@ public sealed partial class Editor
         y += 6;
         Heading("BITS ON A WIRE");
         foreach (var width in Node.Widths)
-            Sign(width == 1 ? "1 bit, round pins" : width == 4 ? "4 bits, square pins, 0 to 15" : $"{width} bits, 0 to {(1 << width) - 1}", at => Sample(at, width, false));
+            Sign(width switch
+            {
+                1 => "1 bit, round pins",
+                4 => "4 bits, square pins, 0 to 15",
+                64 => "64 bits, 0 to 18 quintillion",
+                _ => $"{width} bits, 0 to {Node.Highest(width)}",
+            }, at => Sample(at, width, false));
         y += 6;
         Heading("GETTING AROUND");
         foreach (var (keys, text) in new[]

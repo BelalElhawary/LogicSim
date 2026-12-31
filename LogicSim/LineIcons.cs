@@ -58,17 +58,18 @@ internal static class LineIcons
                 Open((6, 14), (2, 14), (2, 10));
                 Box(6, 6, 4, 4);
                 break;
-            case "expand": // one part opening into two
-                Box(1, 5.5f, 5, 5);
-                Box(10, 1, 5, 5);
-                Box(10, 10, 5, 5);
-                Open((6, 8), (8, 8), (8, 3.5f), (10, 3.5f));
-                Open((8, 8), (8, 12.5f), (10, 12.5f));
+            case "before":
+                Open((10, 4), (6, 8), (10, 12));
+                break;
+            case "after":
+                Open((6, 4), (10, 8), (6, 12));
                 break;
             case "back":
                 Line(3, 8, 14, 8);
                 Open((7, 4), (3, 8), (7, 12));
                 break;
+            case "earlier": Open((3, 10), (8, 5), (13, 10)); break;
+            case "later": Open((3, 6), (8, 11), (13, 6)); break;
             case "play": Solid((4, 2), (14, 8), (4, 14)); break;
             case "pause":
                 canvas.DrawRect(3.5f, 2.5f, 3, 11, fill);

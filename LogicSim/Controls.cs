@@ -74,7 +74,7 @@ public sealed partial class Editor
 
     /// <summary>Whether typing goes to the circuit rather than being shortcuts.</summary>
     public bool IsTyping =>
-        _dialog is null && _view is null && !ShowingProjects && _selected.Count == 1 &&
+        _dialog is null && !ShowingProjects && _selected.Count == 1 &&
         Canvas.Find(_selected.First()) is { Kind: NodeKind.Keyboard };
 
     public void PressPad(PadButtons button)

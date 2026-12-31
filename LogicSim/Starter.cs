@@ -9,7 +9,7 @@ public sealed partial class Editor
 {
     private static readonly SKPoint StepSize = new(170, 128);
 
-    private bool ShowsStarter => _view is null && !ShowingProjects && Canvas.Nodes.Count == 0 && _placing is null;
+    private bool ShowsStarter => !ShowingProjects && Canvas.Nodes.Count == 0 && _placing is null;
 
     private static readonly (string Id, string Name, Func<Circuit> Make)[] Examples =
     [

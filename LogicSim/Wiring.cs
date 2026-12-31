@@ -479,10 +479,9 @@ public sealed partial class Editor
             var over = Arrange().Widgets.LastOrDefault(w => w.Rect.Contains(_mouse.X, _mouse.Y));
             if (_dialog is { HasText: true } && over is null && FieldRect().Contains(_mouse.X, _mouse.Y)) Pointer = PointerShape.Text;
             else if (over is { Command.Dimmed: false }) Pointer = PointerShape.Hand;
-            else if (_dialog is null && _menu is null && !ShowingProjects && _view is null && SearchRect().Contains(_mouse.X, _mouse.Y)) Pointer = PointerShape.Text;
+            else if (_dialog is null && _menu is null && !ShowingProjects && SearchRect().Contains(_mouse.X, _mouse.Y)) Pointer = PointerShape.Text;
             return;
         }
-        if (_view is not null) return;
         if (Arrange().Widgets.Exists(w => w.Rect.Contains(_mouse.X, _mouse.Y))) // of the empty canvas
         {
             Pointer = PointerShape.Hand;

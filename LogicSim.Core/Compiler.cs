@@ -6,9 +6,6 @@ public sealed record CompileOptions
 
     /// <summary>Keep every wire of the top-level chip readable. Costs some optimization.</summary>
     public bool Probes { get; init; } = true;
-
-    /// <summary>Keep the signals inside every chip readable too, through <see cref="VmProgram.Root"/>.</summary>
-    public bool DeepProbes { get; init; }
 }
 
 /// <summary>Chip graph → NAND netlist → optimized gates → ordered VM code.</summary>
@@ -17,7 +14,7 @@ public static class Compiler
     public static VmProgram Compile(Chip chip, CompileOptions? options = null)
     {
         options ??= new CompileOptions();
-        var netlist = Netlist.Flatten(chip, options.DeepProbes);
+        var netlist = Netlist.Flatten(chip);
         if (options.Optimize) netlist = Optimizer.Run(netlist);
         return Emit(chip, netlist, options);
     }
@@ -28,8 +25,9 @@ public static class Compiler
         var first = netlist.FirstGate;
         var probes = options.Probes ? netlist.Probes : [];
 
-        // Only what can be observed is compiled; starting the search there drops dead gates.
-        var roots = netlist.Outputs.Concat(probes.Values).Concat(netlist.Deep).Where(n => n >= first).Select(n => n - first);
+        // Only what can be observed is compiled; starting the search there drops dead gates. Memory can be looked into.
+        var roots = netlist.Outputs.Concat(probes.Values).Where(n => n >= first).Select(n => n - first)
+            .Concat(Enumerable.Range(0, gates.Length).Where(g => gates[g].Op == OpCode.Memory));
         var components = Graph.Components(netlist, gates,
             options.Optimize ? roots : Enumerable.Range(0, gates.Length));
 
@@ -44,6 +42,7 @@ public static class Compiler
         var code = new Instruction[count - first];
         var blocks = new List<Block>();
         var high = new List<int>();
+        var memories = new List<MemoryPort>();
         var position = 0;
         var straightStart = 0;
 
@@ -56,18 +55,28 @@ public static class Compiler
         foreach (var component in components)
         {
             var feedback = Graph.IsFeedback(netlist, gates, component);
-            if (feedback) CloseStraightBlock();
+            var memory = !feedback && gates[component[0]].Op == OpCode.Memory;
+            if (feedback || memory) CloseStraightBlock();
 
             var start = position;
             foreach (var gate in component)
             {
-                var (op, a, b) = gates[gate];
-                code[position++] = new Instruction(op, register[first + gate], register[a], register[b]);
+                var (op, a, b, index) = gates[gate];
+                if (op == OpCode.Memory)
+                {
+                    code[position++] = new Instruction(op, register[first + gate], memories.Count, memories.Count);
+                    var use = netlist.Memories[a];
+                    memories.Add(new MemoryPort(use.Memory, use.Path, use.Names) { Inputs = use.Inputs.Select(n => register[n]).ToArray() });
+                    continue;
+                }
+                code[position++] = new Instruction(op, register[first + gate], register[a], register[b], index);
                 if (feedback && netlist.Traits[gate].HasFlag(Trait.StartsHigh)) high.Add(register[first + gate]);
             }
 
+            if (memory) blocks.Add(new Block { Start = start, Length = 1, IsMemory = true });
+            if (memory) straightStart = position;
             if (!feedback) continue;
-            blocks.Add(FeedbackBlock(code.AsSpan(start, component.Length), start,
+            blocks.Add(FeedbackBlock(code.AsSpan(start, component.Length), start, memories,
                 component.Select(gate => netlist.Traits[gate].HasFlag(Trait.Patient)).ToArray()));
             straightStart = position;
         }
@@ -76,10 +85,10 @@ public static class Compiler
         return new VmProgram(code, [.. blocks], count, [.. chip.Inputs], [.. chip.Outputs],
             netlist.Outputs.Select(n => register[n]).ToArray(),
             probes.ToDictionary(p => p.Key, p => register[p.Value]),
-            netlist.Deep.Select(n => register[n]).ToArray(), netlist.Root, [.. high]);
+            [.. high], [.. memories]);
     }
 
-    private static Block FeedbackBlock(ReadOnlySpan<Instruction> code, int start, bool[] patient)
+    private static Block FeedbackBlock(ReadOnlySpan<Instruction> code, int start, List<MemoryPort> memories, bool[] patient)
     {
         var local = new Dictionary<int, int>(code.Length);
         for (var i = 0; i < code.Length; i++) local.Add(code[i].Dst, i);
@@ -88,6 +97,12 @@ public static class Compiler
         for (var i = 0; i < code.Length; i++) readers[i] = [];
         for (var i = 0; i < code.Length; i++)
         {
+            if (code[i].Op == OpCode.Memory)
+            {
+                foreach (var input in memories[code[i].A].Inputs.Distinct())
+                    if (local.TryGetValue(input, out var from)) readers[from].Add(i);
+                continue;
+            }
             if (local.TryGetValue(code[i].A, out var a)) readers[a].Add(i);
             if (code[i].B != code[i].A && local.TryGetValue(code[i].B, out var b)) readers[b].Add(i);
         }

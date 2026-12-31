@@ -64,6 +64,7 @@ public class EditorTests
             if (b.Value != 0 != y) Toggle(editor, b);
             Assert.Equal(x && y, ValueInto(editor, result));
         }
+        Assert.Equal(8, editor.Transistors); // two NANDs of four each
         SaveAs(editor, "AND");
     }
 
@@ -172,9 +173,11 @@ public class EditorTests
     [InlineData(4)]
     [InlineData(8)]
     [InlineData(16)]
+    [InlineData(32)]
+    [InlineData(64)]
     public void MathChipsCalculate(int width)
     {
-        var max = (1UL << width) - 1;
+        var max = Node.Highest(width);
         var random = new Random(width);
         foreach (var name in Project.MathNames)
         {
@@ -191,7 +194,7 @@ public class EditorTests
 
             ulong[] edges = [0, 1, max];
             var cases = edges.SelectMany(x => edges.Select(y => (x, y)))
-                .Concat(Enumerable.Range(0, 100).Select(_ => ((ulong)random.NextInt64() & max, (ulong)random.NextInt64() & max)));
+                .Concat(Enumerable.Range(0, 100).Select(_ => ((ulong)random.NextInt64(long.MinValue, long.MaxValue) & max, (ulong)random.NextInt64(long.MinValue, long.MaxValue) >> random.Next(64) & max)));
             foreach (var (x, y) in cases)
             {
                 for (var i = 0; i < width; i++)
@@ -203,9 +206,9 @@ public class EditorTests
 
                 ulong[] expected = name switch
                 {
-                    "ADD" => [(x + y) & max, x + y >> width],
+                    "ADD" => [(x + y) & max, (ulong)((UInt128)x + y >> width)],
                     "SUBTRACT" => [(x - y) & max, x < y ? 1UL : 0],
-                    "MULTIPLY" => [x * y & max, x * y >> width],
+                    "MULTIPLY" => [x * y & max, (ulong)((UInt128)x * y >> width)],
                     "DIVIDE" => y == 0 ? [max, x] : [x / y, x % y],
                     _ => [x < y ? 1UL : 0, x == y ? 1UL : 0, x > y ? 1UL : 0],
                 };
@@ -275,46 +278,6 @@ public class EditorTests
         Assert.Equal(4, canvas.Nodes.Count);
         editor.KeyDown(EditorKey.Undo);
         Assert.Equal(6, canvas.Nodes.Count);
-    }
-
-    [Fact]
-    public void ExpandedViewShowsInsideChipsAndChangesNothing()
-    {
-        using var editor = new Editor(new Project());
-        BuildAnd(editor);
-        var a = Place(editor, "IN", 100, 100);
-        var and = Place(editor, "AND", 300, 150);
-        var result = Place(editor, "OUT", 500, 150);
-        Join(editor, a, and, 0);
-        Join(editor, a, and, 1);
-        Join(editor, and, result);
-        Toggle(editor, a);
-        var before = editor.Project.Serialize();
-
-        Assert.Equal(8, editor.Transistors); // two NANDs of four each
-        Press(editor, "tool.expand");
-        Assert.True(editor.IsViewing);
-        Assert.False(editor.HasButton("list.IN"));
-
-        // The AND chip holds two NANDs, and their signals can be read.
-        editor.Session.Advance(1, 500);
-        var top = editor.Session.Program.Root!;
-        var part = Assert.Single(top.Chip.Parts);
-        var inside = top.Child(part.Id);
-        var gates = inside.Chip.Parts.ToArray();
-        Assert.Equal(2, gates.Length);
-        Assert.False(editor.Session.ReadSlot(inside.SlotOf(gates[0].Out)));
-        Assert.True(editor.Session.ReadSlot(inside.SlotOf(gates[1].Out)));
-
-        editor.KeyDown(EditorKey.Delete);
-        editor.KeyDown(EditorKey.Undo);
-        Drag(editor, new Vector2(400, 300), new Vector2(500, 350));
-        Click(editor, new Vector2(400, 300), PointerButton.Right);
-        Assert.Equal(before, editor.Project.Serialize());
-
-        editor.KeyDown(EditorKey.Escape);
-        Assert.False(editor.IsViewing);
-        Assert.True(editor.HasButton("list.IN"));
     }
 
     [Fact]

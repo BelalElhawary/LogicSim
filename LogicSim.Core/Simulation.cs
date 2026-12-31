@@ -19,6 +19,7 @@ public sealed class Simulation
     private int[] _next;
     private readonly bool[] _queued;
     private readonly ulong[] _results;
+    private readonly ulong[][] _cells; // what is in each piece of memory
     private readonly List<int> _waiting = []; // patient gates to look at once the others are at rest
 
     public Simulation(VmProgram program)
@@ -30,6 +31,7 @@ public sealed class Simulation
         _next = new int[largest];
         _queued = new bool[largest];
         _results = new ulong[largest];
+        _cells = program.Memories.Select(m => m.Memory.Contents ?? new ulong[m.Memory.Count]).ToArray();
         Reset();
     }
 
@@ -41,6 +43,8 @@ public sealed class Simulation
         Array.Clear(_registers);
         _registers[Netlist.One] = ulong.MaxValue;
         foreach (var register in _program.High) _registers[register] = ulong.MaxValue;
+        for (var i = 0; i < _cells.Length; i++)
+            if (_program.Memories[i].Memory.Writable) Array.Clear(_cells[i]);
         IsStable = true;
     }
 
@@ -71,10 +75,38 @@ public sealed class Simulation
         foreach (var block in _program.Blocks)
         {
             if (block.IsFeedback) stable &= Settle(block);
+            else if (block.IsMemory) Access(_program.Code[block.Start]);
             else Run(_program.Code.AsSpan(block.Start, block.Length));
         }
         IsStable = stable;
     }
+
+    /// <summary>What is at an address of a piece of memory. It can be read while the simulation runs on another thread.</summary>
+    internal ulong ReadCell(int memory, int address) => Volatile.Read(ref _cells[memory][address]);
+
+    private void Access(in Instruction instruction) => _registers[instruction.Dst] = WordAt(instruction.A);
+
+    // While write is high what is at the address follows the data, as it does in memory made of latches.
+    // Memory has no lanes: it goes by the first.
+    private ulong WordAt(int index)
+    {
+        var (memory, inputs) = (_program.Memories[index].Memory, _program.Memories[index].Inputs);
+        var cells = _cells[index];
+        var address = (int)Number(inputs.AsSpan(0, memory.AddressBits));
+        if (memory.Writable && (_registers[inputs[^1]] & 1) != 0)
+            Volatile.Write(ref cells[address], Number(inputs.AsSpan(memory.AddressBits, memory.Width)));
+        return cells[address];
+    }
+
+    private ulong Number(ReadOnlySpan<int> registers)
+    {
+        var number = 0UL;
+        for (var i = 0; i < registers.Length; i++) number |= (_registers[registers[i]] & 1) << i;
+        return number;
+    }
+
+    private ulong Compute(in Instruction instruction) => instruction.Op == OpCode.Memory ? WordAt(instruction.A)
+        : instruction.Evaluate(_registers[instruction.A], _registers[instruction.B]);
 
     private void Run(ReadOnlySpan<Instruction> code)
     {
@@ -114,8 +146,7 @@ public sealed class Simulation
             budget -= count;
             for (var i = 0; i < count; i++)
             {
-                ref readonly var instruction = ref code[_current[i]];
-                _results[i] = instruction.Evaluate(r[instruction.A], r[instruction.B]);
+                _results[i] = Compute(code[_current[i]]);
             }
 
             var pending = 0;
@@ -153,7 +184,7 @@ public sealed class Simulation
             var changed = false;
             foreach (ref readonly var instruction in code)
             {
-                var value = instruction.Evaluate(r[instruction.A], r[instruction.B]);
+                var value = Compute(instruction);
                 changed |= r[instruction.Dst] != value;
                 r[instruction.Dst] = value;
             }

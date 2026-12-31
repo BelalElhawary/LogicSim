@@ -1,6 +1,9 @@
 namespace LogicSim.Core;
 
-internal record struct Gate(OpCode Op, int A, int B);
+internal record struct Gate(OpCode Op, int A, int B, byte Index = 0);
+
+/// <summary>Memory, and the nets its pins are on. Its gate has the number of this in place of A.</summary>
+internal sealed record MemoryUse(Memory Memory, int[] Inputs, int[] Path, string[] Names);
 
 /// <summary>
 /// A flat gate graph. Nets 0 and 1 are the constants, then the chip inputs, then one net per gate.
@@ -19,15 +22,13 @@ internal sealed class Netlist
     /// <summary>Nets behind every pin of the top-level chip, so an editor can colour its wires.</summary>
     public required Dictionary<Source, int> Probes { get; init; }
 
-    /// <summary>Nets of the signals inside every chip, as listed by <see cref="Root"/>.</summary>
-    public required int[] Deep { get; init; }
-    public required Scope? Root { get; init; }
+    public required MemoryUse[] Memories { get; init; }
 
     public int FirstGate => 2 + InputCount;
     public int NetCount => FirstGate + Gates.Length;
 
     /// <summary>Expands the chip hierarchy down to NAND gates.</summary>
-    public static Netlist Flatten(Chip chip, bool deep = false) => new Flattener().Run(chip, deep);
+    public static Netlist Flatten(Chip chip) => new Flattener().Run(chip);
 
     private sealed class Flattener
     {
@@ -35,11 +36,12 @@ internal sealed class Netlist
 
         // A node is either real (constant, input, gate output) or an alias of another node.
         private readonly List<int> _alias = [];
-        private readonly List<(int Out, int A, int B, Trait Trait)> _gates = [];
+        private readonly List<(int Out, int A, int B, Trait Trait, OpCode Op, byte Index)> _gates = [];
+        private readonly List<MemoryUse> _memories = [];
         private readonly Dictionary<Source, int> _probes = [];
-        private readonly List<int> _deep = [];
+        private readonly Stack<Part> _path = []; // the parts we are inside of
 
-        public Netlist Run(Chip chip, bool deep)
+        public Netlist Run(Chip chip)
         {
             NewNode(); // Zero
             NewNode(); // One
@@ -50,8 +52,7 @@ internal sealed class Netlist
                 _probes[new Source(Chip.Self, i)] = inputs[i];
             }
 
-            var root = deep ? new Scope(chip) : null;
-            var outputs = Expand(chip, inputs, isTop: true, root);
+            var outputs = Expand(chip, inputs, isTop: true);
 
             var net = new int[_alias.Count];
             for (var i = 0; i < 2 + inputs.Length; i++) net[i] = i;
@@ -63,31 +64,34 @@ internal sealed class Netlist
             return new Netlist
             {
                 InputCount = inputs.Length,
-                Gates = _gates.Select(g => new Gate(OpCode.Nand, NetOf(g.A), NetOf(g.B))).ToArray(),
+                Gates = _gates.Select(g => g.Op == OpCode.Memory ? new Gate(g.Op, g.A, 0)
+                    : new Gate(g.Op, NetOf(g.A), NetOf(g.B), g.Index)).ToArray(),
                 Outputs = outputs.Select(NetOf).ToArray(),
                 Traits = _gates.Select(g => g.Trait).ToArray(),
                 Probes = _probes.ToDictionary(p => p.Key, p => NetOf(p.Value)),
-                Deep = _deep.Select(NetOf).ToArray(),
-                Root = root,
+                Memories = _memories.Select(m => m with { Inputs = m.Inputs.Select(NetOf).ToArray() }).ToArray(),
             };
         }
 
-        private int[] Expand(Chip chip, int[] inputs, bool isTop, Scope? scope, Trait trait = Trait.None)
+        private int[] Expand(Chip chip, int[] inputs, bool isTop, Trait trait = Trait.None)
         {
             if (chip.IsPrimitive)
             {
                 var result = NewNode();
-                _gates.Add((result, inputs[0], inputs[1], trait));
+                _gates.Add((result, inputs[0], inputs[1], trait, OpCode.Nand, 0));
                 return [result];
             }
 
-            void Watch(Source source, int node)
+            if (chip.Memory is not null)
             {
-                if (scope is null) return;
-                scope.Slots[source] = _deep.Count;
-                _deep.Add(node);
+                var word = NewNode();
+                // It waits for the rest to come to rest, so that it never writes at an address that is still changing.
+                _gates.Add((word, _memories.Count, 0, chip.Memory.Writable ? Trait.Patient : Trait.None, OpCode.Memory, 0));
+                _memories.Add(new MemoryUse(chip.Memory, inputs, _path.Select(p => p.Id).Reverse().ToArray(), _path.Select(p => p.Type.Name).Reverse().ToArray()));
+                var bits = new int[chip.Outputs.Count];
+                for (var i = 0; i < bits.Length; i++) _gates.Add((bits[i] = NewNode(), word, word, Trait.None, OpCode.Bit, (byte)i));
+                return bits;
             }
-            for (var i = 0; i < inputs.Length; i++) Watch(new Source(Chip.Self, i), inputs[i]);
 
             // Placeholders first: wires may run backwards to parts that are not expanded yet.
             var partOutputs = new Dictionary<int, int[]>(chip.Parts.Count);
@@ -98,7 +102,6 @@ internal sealed class Netlist
                 {
                     nodes[i] = NewNode();
                     if (isTop) _probes[part.Output(i)] = nodes[i];
-                    Watch(part.Output(i), nodes[i]);
                 }
                 partOutputs.Add(part.Id, nodes);
             }
@@ -113,9 +116,9 @@ internal sealed class Netlist
                 var arguments = new int[part.Type.Inputs.Count];
                 for (var i = 0; i < arguments.Length; i++) arguments[i] = Driver(part.Input(i));
 
-                Scope? inside = null;
-                if (scope is not null && !part.Type.IsPrimitive) scope.Parts.Add(part.Id, inside = new Scope(part.Type));
-                var results = Expand(part.Type, arguments, isTop: false, inside, chip.TraitOf(part));
+                _path.Push(part);
+                var results = Expand(part.Type, arguments, isTop: false, chip.TraitOf(part));
+                _path.Pop();
                 for (var i = 0; i < results.Length; i++) _alias[partOutputs[part.Id][i]] = results[i];
             }
 

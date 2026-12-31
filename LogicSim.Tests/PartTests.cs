@@ -44,6 +44,8 @@ public class PartTests
         }
     }
 
+    private static ulong Any(Random random, int width) => (ulong)random.NextInt64(long.MinValue, long.MaxValue) & Node.Highest(width);
+
     public static TheoryData<int, bool> WidthsBothWays()
     {
         var data = new TheoryData<int, bool>();
@@ -61,7 +63,7 @@ public class PartTests
         Assert.Equal(0UL, bench["out"]);
         for (var i = 0; i < 2000; i++)
         {
-            var (data, write, reset, next) = ((ulong)random.Next(1 << width), random.Next(2) == 0, random.Next(8) == 0, random.Next(2) == 0);
+            var (data, write, reset, next) = (Any(random, width), random.Next(2) == 0, random.Next(8) == 0, random.Next(2) == 0);
             // What is there when the clock rises counts, so it is set up while the clock still rests.
             (bench["data"], bench["write"], bench["reset"]) = (data, write ? 1UL : 0, reset ? 1UL : 0);
             bench.Step();
@@ -80,13 +82,13 @@ public class PartTests
     {
         var bench = new Bench(Project.CounterName, width, optimize);
         var random = new Random(width);
-        var (count, clock, mask) = (0UL, false, (1UL << width) - 1);
+        var (count, clock, mask) = (0UL, false, Node.Highest(width));
         bench.Step();
         Assert.Equal(0UL, bench["out"]);
         for (var i = 0; i < 2000; i++)
         {
             var (data, load, enable, reset, next) =
-                ((ulong)random.Next(1 << width), random.Next(6) == 0, random.Next(4) != 0, random.Next(20) == 0, random.Next(4) != 0 ^ clock);
+                (Any(random, width), random.Next(6) == 0, random.Next(4) != 0, random.Next(20) == 0, random.Next(4) != 0 ^ clock);
             (bench["data"], bench["load"], bench["enable"], bench["reset"]) = (data, load ? 1UL : 0, enable ? 1UL : 0, reset ? 1UL : 0);
             bench.Step();
             if (reset) count = 0;
@@ -114,7 +116,7 @@ public class PartTests
         foreach (var width in Node.Widths)
         {
             var bench = new Bench($"part:MUX {ways}-1", width);
-            var values = Enumerable.Range(0, ways).Select(i => (ulong)(i * 0x2357 + 1) & ((1UL << width) - 1)).ToArray();
+            var values = Enumerable.Range(0, ways).Select(i => (ulong)(i + 1) * 0x9E3779B97F4A7C15 & Node.Highest(width)).ToArray();
             for (var i = 0; i < ways; i++) bench[$"I{i}"] = values[i];
             for (var chosen = 0; chosen < ways; chosen++)
             {
@@ -153,24 +155,24 @@ public class PartTests
         }
     }
 
-    [Theory, InlineData(4), InlineData(8), InlineData(16)]
+    [Theory, InlineData(4), InlineData(8), InlineData(16), InlineData(32), InlineData(64)]
     public void ShifterShiftsBothWays(int width)
     {
         var bench = new Bench(Project.ShifterName, width);
         var random = new Random(1);
-        var mask = (1UL << width) - 1;
+        var mask = Node.Highest(width);
         for (var i = 0; i < 40; i++)
         {
-            var data = (ulong)random.Next(1 << width);
-            for (var amount = 0; amount < 16; amount++)
+            var data = Any(random, width);
+            foreach (var amount in width <= 16 ? Enumerable.Range(0, 16) : [.. Enumerable.Range(0, width + 1), 128, 255])
             {
                 (bench["data"], bench["amount"]) = (data, (ulong)amount);
                 bench["right"] = 0;
                 bench.Step();
-                Assert.Equal(data << amount & mask, bench["out"]);
+                Assert.Equal(amount >= width ? 0 : data << amount & mask, bench["out"]);
                 bench["right"] = 1;
                 bench.Step();
-                Assert.Equal(data >> amount, bench["out"]);
+                Assert.Equal(amount >= width ? 0 : data >> amount, bench["out"]);
             }
         }
     }
@@ -182,7 +184,7 @@ public class PartTests
         foreach (var width in Node.Widths.Skip(1))
         {
             var bench = new Bench(gate, width);
-            var (a, b) = (0x35A6UL & ((1UL << width) - 1), 0x5C93UL & ((1UL << width) - 1));
+            var (a, b) = (0x1B0F_C5D2_93E4_35A6UL & Node.Highest(width), 0xD327_6A1E_48F1_5C93UL & Node.Highest(width));
             var names = new Project().PinsOfChip(gate, width).Inputs.Select(p => p.Name).ToArray();
             bench[names[0]] = a;
             if (names.Length > 1) bench[names[1]] = b;
@@ -325,13 +327,14 @@ public class PartTests
         Assert.Equal(5UL, Read(session, built, timer, 8));
     }
 
-    [Theory, InlineData(8, 4), InlineData(16, 4), InlineData(16, 8), InlineData(4, 1), InlineData(8, 0), InlineData(8, 8)]
+    [Theory, InlineData(8, 4), InlineData(16, 4), InlineData(16, 8), InlineData(4, 1), InlineData(8, 0), InlineData(8, 8),
+     InlineData(32, 8), InlineData(32, 1), InlineData(64, 32), InlineData(64, 8), InlineData(64, 0)]
     public void SplitAndMergeWorkInGroups(int width, int group)
     {
         var project = new Project();
         var canvas = project.Canvas;
         var constant = canvas.Add(NodeKind.Constant, 0, 0, width: width);
-        constant.Value = 0xB72C & ((1UL << width) - 1);
+        constant.Value = 0x91C3_5E0A_D86F_B72C & Node.Highest(width);
         var (split, merge) = (canvas.Add(NodeKind.Split, 100, 0, width: width), canvas.Add(NodeKind.Merge, 200, 0, width: width));
         split.Group = merge.Group = group;
         var leg = group is 0 || group == width ? 1 : group;
@@ -346,10 +349,10 @@ public class PartTests
         var (session, built) = Start(project);
         session.Advance(1, 1);
         var expected = 0UL;
-        for (var i = 0; i < count; i++) expected |= (constant.Value >> i * leg & ((1UL << leg) - 1)) << (count - 1 - i) * leg;
+        for (var i = 0; i < count; i++) expected |= (constant.Value >> i * leg & Node.Highest(leg)) << (count - 1 - i) * leg;
         Assert.Equal(expected, Read(session, built, merge, width));
         for (var i = 0; i < count; i++)
-            Assert.Equal(constant.Value >> i * leg & ((1UL << leg) - 1), Read(session, built, split, leg, i));
+            Assert.Equal(constant.Value >> i * leg & Node.Highest(leg), Read(session, built, split, leg, i));
     }
 
     [Fact]

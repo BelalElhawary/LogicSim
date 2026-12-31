@@ -5,7 +5,7 @@ namespace LogicSim;
 
 public enum PointerButton { Left, Right, Middle }
 
-public enum EditorKey { Delete, Escape, Enter, Backspace, Space, Step, Clock, Rename, SaveChip, Faster, Slower, Home, EditChip, Width, Undo, Redo, Copy, Cut, Paste, Duplicate, View, ZoomIn, ZoomOut, ToggleGrid, ToggleOrtho, ToggleSnap, Projects, Assembler,
+public enum EditorKey { Delete, Escape, Enter, Backspace, Space, Step, Clock, Rename, SaveChip, Faster, Slower, Home, EditChip, Width, Undo, Redo, Copy, Cut, Paste, Duplicate, Memory, ZoomIn, ZoomOut, ToggleGrid, ToggleOrtho, ToggleSnap, Projects, Assembler,
     Find, Help, Focus, Up, Down,
     // for the text box; the arrows also nudge parts
     Left, Right, End, SelectLeft, SelectRight, SelectHome, SelectEnd,
@@ -20,6 +20,9 @@ public sealed partial class Editor : IDisposable
     private const float PinRadius = 5;
     private const float DragThreshold = 4;
     private const float CellWidth = 16;
+    private const float CellHeight = 24;
+    private const int BitsInARow = 16;    // a wider input or output has several rows of bits
+    private const float RowNumbers = 22;  // room for the number of the first bit of each row, if there are several
     private const float ChipHeader = 20;
     private const float DigitWidth = 28;
     private const float ScreenCell = 9;
@@ -29,7 +32,7 @@ public sealed partial class Editor : IDisposable
     // The finer the LCD, the smaller its dots, so that even the largest stays a reasonable size.
     private static float DotSize(int across) => across switch { <= 8 => 16, <= 16 => 9, <= 32 => 6, <= 64 => 4, _ => 3 };
 
-    private enum Drag { None, Pan, Nodes, Box, Wire, Bend, Run, End, Text, Control, Scrollbar }
+    private enum Drag { None, Pan, Nodes, Box, Wire, Bend, Run, End, Text, Control, Scrollbar, Peek, PeekScroll }
 
     private readonly Runner _runner = new();
     private readonly HashSet<int> _selected = [];
@@ -77,7 +80,7 @@ public sealed partial class Editor : IDisposable
     public void Notify(string message) => _message = message;
 
     /// <summary>Text is being typed, so that no key is a shortcut.</summary>
-    public bool IsPrompting => _dialog is { HasText: true } || _searching;
+    public bool IsPrompting => _dialog is { HasText: true } || _searching || DigitNode is not null;
     public Session Session => _session;
 
     public void Dispose() => _runner.Dispose();
@@ -90,7 +93,7 @@ public sealed partial class Editor : IDisposable
         Transistors = CountTransistors(_built.Chip, []);
         LookAtLabels();
         _openInputs = OpenInputs();
-        _session = new Session(Compiler.Compile(_built.Chip, new CompileOptions { DeepProbes = true }));
+        _session = new Session(Compiler.Compile(_built.Chip));
         SyncInputs();
 
         _devices = [];
@@ -119,6 +122,7 @@ public sealed partial class Editor : IDisposable
     private static long CountTransistors(Chip chip, Dictionary<Chip, long> known)
     {
         if (chip.IsPrimitive) return 4;
+        if (chip.Memory is { } memory) return memory.Transistors;
         if (!known.TryGetValue(chip, out var count))
             known.Add(chip, count = chip.Parts.Sum(p => CountTransistors(p.Type, known)));
         return count;
@@ -229,7 +233,7 @@ public sealed partial class Editor : IDisposable
         _wireInto is { } known ? known.GetValueOrDefault((node, pin)) : Canvas.Wires.Find(w => w.To == node && w.ToPin == pin);
 
     /// <summary>A part's size and pins, with everything they were worked out from.</summary>
-    private sealed record Measured(NodeKind Kind, string Type, string Label, int Width, int Leg, int Size, bool ShowDecimal, int Revision)
+    private sealed record Measured(NodeKind Kind, string Type, string Label, int Width, int Leg, int Size, bool ShowDecimal, bool ShowsHex, int Address, int Revision)
     {
         public NodePins Pins { get; init; } = null!;
         public Vector2 Extent { get; init; }
@@ -241,11 +245,11 @@ public sealed partial class Editor : IDisposable
     {
         if (_measured.TryGetValue(node, out var known) && known.Kind == node.Kind && known.Type == node.Type &&
             known.Label == node.Label && known.Width == node.Width && known.Leg == node.Leg && known.Size == node.Size &&
-            known.ShowDecimal == node.ShowDecimal && known.Revision == Project.Revision) return known;
+            known.ShowDecimal == node.ShowDecimal && known.ShowsHex == node.ShowsHex && known.Address == node.Address && known.Revision == Project.Revision) return known;
 
         if (_measured.Count > 2 * Canvas.Nodes.Count + 100) _measured.Clear(); // mostly parts that are gone
         var pins = Project.PinsOf(node);
-        return _measured[node] = new Measured(node.Kind, node.Type, node.Label, node.Width, node.Leg, node.Size, node.ShowDecimal, Project.Revision)
+        return _measured[node] = new Measured(node.Kind, node.Type, node.Label, node.Width, node.Leg, node.Size, node.ShowDecimal, node.ShowsHex, node.Address, Project.Revision)
         {
             Pins = pins,
             Extent = MeasureSize(node, pins),
@@ -270,16 +274,19 @@ public sealed partial class Editor : IDisposable
         node.Kind == NodeKind.Chip && node.Type != Chip.Nand.Name && !Project.IsGate(node.Type);
 
     private static int Digits(Node node) =>
-        node.ShowDecimal ? ((1UL << node.Width) - 1).ToString().Length : node.Width / 4;
+        node.ShowDecimal ? Node.Highest(node.Width).ToString().Length : node.Width / 4;
 
     private Vector2 MeasureSize(Node node, NodePins pins)
     {
         switch (node.Kind)
         {
+            case NodeKind.Input or NodeKind.Output when node.ShowsHex:
+                return new Vector2(Math.Max(70, DigitsWidth(node) + 12) + PointLength, 34);
             case NodeKind.Input or NodeKind.Output:
-                return new Vector2(Math.Max(70, node.Width * CellWidth + 10) + PointLength, 34);
+                return new Vector2(Math.Max(70, Math.Min(node.Width, BitsInARow) * CellWidth + 10 + Gutter(node)) + PointLength,
+                    34 + (BitRows(node) - 1) * CellHeight);
             case NodeKind.Split or NodeKind.Merge:
-                return new Vector2(node.Leg == 1 ? 36 : 60, node.Width / node.Leg * PinSpacing);
+                return new Vector2(node.Leg == 1 ? 36 : node.Width > 16 ? 74 : 60, node.Width / node.Leg * PinSpacing);
             case NodeKind.Led: return new Vector2(44, 44);
             case NodeKind.Segments: return new Vector2(104, 8 * PinSpacing + 4);
             case NodeKind.Number: return new Vector2(Digits(node) * DigitWidth + 24, 56);
@@ -309,19 +316,24 @@ public sealed partial class Editor : IDisposable
         if (node.Type == Chip.Nand.Name || Project.IsGate(node.Type)) return new Vector2(70, 44);
 
         float Widest(IReadOnlyList<PinInfo> side) => side.Select(p => _small.MeasureText(p.Name + Fallback(p))).DefaultIfEmpty().Max();
-        var width = Math.Max(_font.MeasureText(Project.TitleOf(node.Type)) + 24, Widest(pins.Inputs) + Widest(pins.Outputs) + 36);
+        var width = Math.Max(_font.MeasureText(ChipTitle(node)) + 24, Widest(pins.Inputs) + Widest(pins.Outputs) + 36);
         var rows = Math.Max(1, Math.Max(pins.Inputs.Count, pins.Outputs.Count));
         if (DescribeStock(node.Type) is not null) width += 22; // for the sign of what it does
         return new Vector2(Math.Max(80, width), ChipHeader + rows * PinSpacing + 4);
     }
 
-    /// <summary>Middle of the toggle for one bit of a bus node, most significant on the left.</summary>
+    private static int BitRows(Node node) => Math.Max(1, node.Width / BitsInARow);
+    private static float Gutter(Node node) => BitRows(node) > 1 ? RowNumbers : 0;
+
+    /// <summary>Middle of the toggle for one bit of a bus node, read like text: most significant first.</summary>
     public Vector2 BitPosition(Node node, int bit)
     {
         var size = SizeOf(node);
-        var body = node.Kind == NodeKind.Output ? node.X + PointLength : node.X;
-        var left = body + (size.X - PointLength - node.Width * CellWidth) / 2;
-        return new Vector2(left + (node.Width - 1 - bit + 0.5f) * CellWidth, node.Y + size.Y / 2);
+        var across = Math.Min(node.Width, BitsInARow);
+        var body = (node.Kind == NodeKind.Output ? node.X + PointLength : node.X) + Gutter(node);
+        var left = body + (size.X - PointLength - Gutter(node) - across * CellWidth) / 2;
+        var above = (BitRows(node) - 1) / 2f - bit / BitsInARow; // rows from the middle, down
+        return new Vector2(left + (across - 1 - bit % BitsInARow + 0.5f) * CellWidth, node.Y + size.Y / 2 + above * CellHeight);
     }
 
     public Vector2 PinPosition(Node node, int pin, bool isOutput)
@@ -500,19 +512,29 @@ public sealed partial class Editor : IDisposable
 
     private void SetWidth(Node node, int width)
     {
+        if (node.Kind is NodeKind.Input or NodeKind.Output) InPlace(node, () => ChangeWidth(node, width));
+        else ChangeWidth(node, width);
+        FitContents(node);
+        Changed();
+    }
+
+    private void ChangeWidth(Node node, int width)
+    {
         // Labels that are joined stay joined.
         if (node.Kind == NodeKind.Label)
             foreach (var other in Namesakes(node).Where(n => n.Width == node.Width).ToArray()) other.Width = width;
         node.Width = width;
         if (node.Group >= width) node.Group = 0;
-        node.Value &= (1UL << width) - 1;
-        node.Default &= (1UL << width) - 1;
+        // A pin for each of so many bits would be taller than the window, so it starts with one for each byte.
+        if (node.Kind is NodeKind.Split or NodeKind.Merge && width > 16 && node.Group == 0 &&
+            !Canvas.Wires.Exists(w => (node.Kind == NodeKind.Split ? w.From : w.To) == node.Id)) node.Group = 8;
+        node.Value &= Node.Highest(width);
+        node.Default &= Node.Highest(width);
         if (width > 1) node.DefaultClock = false;
         if (width > 1) node.IsClock = false;
         DropWire();
         _selectedWire = null;
         Project.Prune(Canvas);
-        Changed();
     }
 
     /// <summary>How many bits each small pin of a splitter or merger carries.</summary>
@@ -551,9 +573,9 @@ public sealed partial class Editor : IDisposable
         _chipChanged = true; // it matters where the chip is placed, not on this canvas
     }
 
-    private void AskDefault(Node node) => Ask($"Default value of {node.Label}", $"{node.Default ?? 0}", "Set", text =>
+    private void AskDefault(Node node) => AskNumber($"Default value of {node.Label}", $"{node.Default ?? 0}", "Set", text =>
     {
-        var max = (1UL << node.Width) - 1;
+        var max = Node.Highest(node.Width);
         if (!TryNumber(text, out var value) || value > max) return $"Type a number from 0 to {max}.";
         SetDefault(node, value == 0 ? null : value, false);
         return null;
@@ -701,6 +723,7 @@ public sealed partial class Editor : IDisposable
         _button = button;
         _moved = false;
         _message = "";
+        _digit = null;
         if (_help)
         {
             _help = false;
@@ -712,14 +735,6 @@ public sealed partial class Editor : IDisposable
             ProjectsMouseDown(screen, button);
             return;
         }
-        if (_view is not null) // looking only: buttons work, and dragging moves around
-        {
-            var hit = Arrange().Widgets.LastOrDefault(w => w.Rect.Contains(screen.X, screen.Y));
-            if (hit is null) _drag = Drag.Pan;
-            else if (button == PointerButton.Left) hit.Command.Run();
-            return;
-        }
-
         if (InterfaceMouseDown(screen, button)) return;
 
         var world = ToWorld(screen);
@@ -763,6 +778,13 @@ public sealed partial class Editor : IDisposable
                     _selected.Clear();
                     _selected.Add(node.Id);
                     AskWhatItSays(node);
+                    return;
+                }
+                if (Project.IsMemory(node.Type))
+                {
+                    _selected.Clear();
+                    _selected.Add(node.Id);
+                    OpenPeek(node);
                     return;
                 }
                 if (node.Kind == NodeKind.Chip && !Project.IsStock(node.Type))
@@ -822,6 +844,7 @@ public sealed partial class Editor : IDisposable
         var delta = screen - _lastMouse;
         _lastMouse = screen;
         if (_drag == Drag.Scrollbar) DragScrollbar(delta.Y);
+        else if (_drag is Drag.Peek or Drag.PeekScroll) DragPeek(delta);
         else if (_drag == Drag.Pan) _pan += delta;
         else if (_drag == Drag.Bend && _selectedWire is { } wire)
         {
@@ -880,7 +903,7 @@ public sealed partial class Editor : IDisposable
             case Drag.Control:
                 LetGo();
                 break;
-            case Drag.Pan when !_moved && button == PointerButton.Right && _view is null:
+            case Drag.Pan when !_moved && button == PointerButton.Right:
                 OpenCanvasMenu(screen, world);
                 break;
             case Drag.Wire when _moved:
@@ -925,6 +948,11 @@ public sealed partial class Editor : IDisposable
 
     private void Toggle(Node input, Vector2 world)
     {
+        if (input.ShowsHex)
+        {
+            PickDigit(input, world);
+            return;
+        }
         if (input.Width == 1)
         {
             if (input.IsClock) return;
@@ -933,7 +961,8 @@ public sealed partial class Editor : IDisposable
         else
         {
             var bit = Enumerable.Range(0, input.Width)
-                .Where(i => Math.Abs(world.X - BitPosition(input, i).X) <= CellWidth / 2)
+                .Where(i => BitPosition(input, i) is var at && Math.Abs(world.X - at.X) <= CellWidth / 2 &&
+                    (BitRows(input) == 1 || Math.Abs(world.Y - at.Y) <= CellHeight / 2))
                 .DefaultIfEmpty(-1).First();
             if (bit < 0) return;
             input.Value ^= 1UL << bit;
@@ -953,12 +982,17 @@ public sealed partial class Editor : IDisposable
             _shelfScroll -= amount * 60; // kept in range by the layout
             return;
         }
-        if (_view is null && _mouse.X < PaletteWidth)
+        if (IsOnPeek(_mouse))
+        {
+            ScrollPeek(-(int)MathF.Round(amount * 3));
+            return;
+        }
+        if (_mouse.X < PaletteWidth)
         {
             ScrollList(amount);
             return;
         }
-        if (_view is null && !IsOnCanvas(_mouse)) return;
+        if (!IsOnCanvas(_mouse)) return;
 
         Zoom(_mouse, amount);
     }
@@ -966,7 +1000,7 @@ public sealed partial class Editor : IDisposable
     private void Zoom(Vector2 about, float steps)
     {
         var anchor = ToWorld(about);
-        _zoom = Math.Clamp(_zoom * MathF.Pow(1.15f, steps), _view is null ? 0.2f : 0.01f, _view is null ? 4 : ViewZoomLimit);
+        _zoom = Math.Clamp(_zoom * MathF.Pow(1.15f, steps), 0.2f, 4);
         _pan = about - anchor * _zoom;
     }
 
@@ -999,6 +1033,11 @@ public sealed partial class Editor : IDisposable
             SearchKey(key);
             return;
         }
+        if (DigitNode is { } input)
+        {
+            DigitKey(input, key);
+            return;
+        }
 
         _message = "";
         _menu = null;
@@ -1020,7 +1059,7 @@ public sealed partial class Editor : IDisposable
         }
         if (key == EditorKey.Assembler)
         {
-            if (!ShowingProjects && _view is null && _dialog is null) OpenAssembler();
+            if (!ShowingProjects && _dialog is null) OpenAssembler();
             return;
         }
         if (key == EditorKey.Help)
@@ -1033,11 +1072,6 @@ public sealed partial class Editor : IDisposable
             KeyZoom(key == EditorKey.ZoomIn ? 1 : -1);
             return;
         }
-        if (_view is not null)
-        {
-            ViewKey(key);
-            return;
-        }
         var single = _selected.Count == 1 ? Canvas.Find(_selected.First()) : null;
         switch (key)
         {
@@ -1047,6 +1081,9 @@ public sealed partial class Editor : IDisposable
                 if (_placing is null && _wireStart is null) ClearSelection();
                 _placing = null;
                 DropWire();
+                break;
+            case EditorKey.Escape when Peeked is not null:
+                _peeking = false;
                 break;
             case EditorKey.Escape when Project.Editing is not null:
                 CancelChip();
@@ -1096,7 +1133,8 @@ public sealed partial class Editor : IDisposable
                 break;
             case EditorKey.Width when single is not null && WidthsFor(single).Any():
                 var widths = WidthsFor(single).ToArray();
-                SetWidth(single, widths.SkipWhile(w => w != single.Width).Skip(1).DefaultIfEmpty(widths[0]).First());
+                var bits = Project.IsMemory(single.Type) ? Project.SizeOfMemory(single).Width : single.Width;
+                SetWidth(single, widths.SkipWhile(w => w != bits).Skip(1).DefaultIfEmpty(widths[0]).First());
                 break;
             case EditorKey.Rename when _inspectedChip is not null:
                 AskRenameChip(_inspectedChip);
@@ -1125,8 +1163,8 @@ public sealed partial class Editor : IDisposable
             case EditorKey.Slower:
                 Slower();
                 break;
-            case EditorKey.View:
-                OpenView();
+            case EditorKey.Memory:
+                TogglePeek(single);
                 break;
             case EditorKey.ToggleGrid:
                 ShowGrid = !ShowGrid;

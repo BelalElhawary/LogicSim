@@ -1,20 +1,45 @@
-// What your CPU understands. A byte is the command's code in the top bits
-// and, for some commands, a value in the bottom ones. "about" is what the assembler shows beside it.
+// What your CPU understands, and what your programs can say. The assembler's "Language" button changes it visually.
+// "write" is how a command looks, with a {hole} for what goes with it. "bits" is what goes into the ROM: a stands for
+// the bits of the first hole, b for those of the second, and so on.
 {
-  "valueBits": 4,
+  "name": "Example CPU",
   "romSize": 256,
+  "bits": 8,
+  "ramFrom": 0,
+  "ramTo": 15,
 
   // Put in front of every program: your CPU does not run the very first byte properly.
-  "start": [ "NOP" ],
+  "start": "NOP",
 
-  "commands": {
-    "NOP": { "code": 0, "about": "does nothing" },
-    "LDI": { "code": 1, "value": true, "about": "A = value" },
-    "ADD": { "code": 2, "value": true, "about": "A = A + value" },
-    "SUB": { "code": 3, "value": true, "about": "A = A - value" },
-    "MUL": { "code": 4, "value": true, "about": "A = A * value" },
-    "STA": { "code": 5, "value": true, "about": "RAM[value] = A" },
-    "LDA": { "code": 6, "value": true, "about": "A = RAM[value]" },
-    "OUT": { "code": 7, "about": "show A" }
-  }
+  // How to keep what is in A in the RAM.
+  "store": "STA {address}",
+
+  "commands": [
+    { "write": "NOP", "bits": "00000000", "about": "does nothing" },
+    { "write": "LDI {value}", "bits": "0001aaaa", "about": "A = value" },
+    { "write": "ADD {value}", "bits": "0010aaaa", "about": "A = A + value" },
+    { "write": "SUB {value}", "bits": "0011aaaa", "about": "A = A - value" },
+    { "write": "MUL {value}", "bits": "0100aaaa", "about": "A = A * value" },
+    { "write": "STA {address}", "bits": "0101aaaa", "about": "RAM[address] = A" },
+    { "write": "LDA {address}", "bits": "0110aaaa", "about": "A = RAM[address]" },
+    { "write": "OUT", "bits": "01110000", "about": "show A" }
+  ],
+
+  // Whole statements, made of the commands above.
+  "statements": [
+    { "write": "let {x:variable} = {value}", "becomes": ["{value}", "STA {x}"], "about": "keeps a value in a variable" },
+    { "write": "show {value}", "becomes": ["{value}", "OUT"], "about": "shows a value" }
+  ],
+
+  // How to work out what stands in a calculation, so that the answer is in A.
+  "math": [
+    { "write": "{n:0-15}", "becomes": "LDI {n}", "about": "a small number" },
+    { "write": "{n:number}", "becomes": ["LDI {n} / 16", "MUL 8", "MUL 2", "ADD {n} % 16"], "about": "a larger one, put together" },
+    { "write": "{x:variable}", "becomes": "LDA {x}", "about": "a variable" },
+    { "write": "{a} + {n:0-15}", "becomes": ["{a}", "ADD {n}"] },
+    { "write": "{n:0-15} + {a}", "becomes": ["{a}", "ADD {n}"] },
+    { "write": "{a} - {n:0-15}", "becomes": ["{a}", "SUB {n}"] },
+    { "write": "{a} * {n:0-15}", "becomes": ["{a}", "MUL {n}"] },
+    { "write": "{n:0-15} * {a}", "becomes": ["{a}", "MUL {n}"] }
+  ]
 }

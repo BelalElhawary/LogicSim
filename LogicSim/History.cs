@@ -7,6 +7,7 @@ namespace LogicSim;
 public sealed partial class Editor
 {
     private const int HistoryLimit = 200;
+    private const long HistorySize = 40_000_000; // characters; a large ROM is in every step
     private const float CopyOffset = 25;
 
     private readonly List<string> _undo = [];
@@ -42,7 +43,7 @@ public sealed partial class Editor
         if (Essence(now) != Essence(_present))
         {
             _undo.Add(_present);
-            if (_undo.Count > HistoryLimit) _undo.RemoveAt(0);
+            while (_undo.Count > HistoryLimit || _undo.Count > 1 && _undo.Sum(u => (long)u.Length) > HistorySize) _undo.RemoveAt(0);
             _redo.Clear();
         }
         _present = now;
@@ -59,7 +60,7 @@ public sealed partial class Editor
 
     // What the simulation depends on; anything else can change without losing what is in memory.
     private static string Logic(Circuit circuit) => string.Join(';',
-        circuit.Nodes.Select(n => $"{n.Id},{n.Kind},{n.Type},{n.Width},{n.IsClock},{n.Data},{n.Size},{n.Leg}," +
+        circuit.Nodes.Select(n => $"{n.Id},{n.Kind},{n.Type},{n.Width},{n.IsClock},{n.Data},{n.Address},{n.Size},{n.Leg}," +
             (n.Kind == NodeKind.Constant ? $"{n.Value}" : n.Kind == NodeKind.Label ? n.Label : "")).Order()
             .Concat(circuit.Wires.Select(w => $"{w.From},{w.FromPin},{w.To},{w.ToPin}").Order()));
 
