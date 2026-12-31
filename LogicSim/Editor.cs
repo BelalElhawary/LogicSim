@@ -5,7 +5,7 @@ namespace LogicSim;
 
 public enum PointerButton { Left, Right, Middle }
 
-public enum EditorKey { Delete, Escape, Enter, Backspace, Space, Step, Clock, Rename, SaveChip, Faster, Slower, Home, EditChip, Width, Undo, Redo, Copy, Cut, Paste, Duplicate, View, ZoomIn, ZoomOut, ToggleGrid, ToggleOrtho, ToggleSnap, Projects,
+public enum EditorKey { Delete, Escape, Enter, Backspace, Space, Step, Clock, Rename, SaveChip, Faster, Slower, Home, EditChip, Width, Undo, Redo, Copy, Cut, Paste, Duplicate, View, ZoomIn, ZoomOut, ToggleGrid, ToggleOrtho, ToggleSnap, Projects, Assembler,
     Find, Help, Focus, Up, Down,
     // for the text box; the arrows also nudge parts
     Left, Right, End, SelectLeft, SelectRight, SelectHome, SelectEnd,
@@ -1016,6 +1016,11 @@ public sealed partial class Editor : IDisposable
         if (key == EditorKey.Projects)
         {
             ShowProjects();
+            return;
+        }
+        if (key == EditorKey.Assembler)
+        {
+            if (!ShowingProjects && _view is null && _dialog is null) OpenAssembler();
             return;
         }
         if (key == EditorKey.Help)

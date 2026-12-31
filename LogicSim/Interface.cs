@@ -10,10 +10,10 @@ namespace LogicSim;
 /// </summary>
 public sealed partial class Editor
 {
-    private const float ToolbarHeight = 58;
+    internal const float ToolbarHeight = 58;
     private const float PaletteWidth = 180;
     private const float InspectorWidth = 230;
-    private const float StatusHeight = 28;
+    internal const float StatusHeight = 28;
     private const float ItemHeight = 27;
     private const float MenuWidth = 216;
 
@@ -375,10 +375,11 @@ public sealed partial class Editor
         }
         if (node is { Kind: NodeKind.Chip, Type: Project.RomName })
         {
-            rows.Add(new Row("Contents", new Command("rom.paste", "Paste hex", () => PasteRom(node)) { Style = Style.Primary }));
+            rows.Add(new Row("Contents", new Command("rom.write", "Write a program", OpenAssembler) { Style = Style.Primary }));
             rows.Add(new Row(null,
-                new Command("rom.copy", "Copy hex", () => CopyRom(node)) { Dimmed = node.Data is null },
-                new Command("rom.clear", "Clear", () => Fill(node, [])) { Dimmed = node.Data is null }));
+                new Command("rom.paste", "Paste hex", () => PasteRom(node)),
+                new Command("rom.copy", "Copy hex", () => CopyRom(node)) { Dimmed = node.Data is null }));
+            rows.Add(new Row(null, new Command("rom.clear", "Clear", () => Fill(node, [])) { Dimmed = node.Data is null }));
         }
         if (node.Kind == NodeKind.Number)
             rows.Add(new Row("Show as",
@@ -562,13 +563,14 @@ public sealed partial class Editor
 
         if (_view is null)
         {
+            var narrow = _viewport.X < 1270; // no room for every word; the icons and tips still tell
             if (Shelf is not null) Button("projects", "Projects", 98, ShowProjects);
             Button("save", Dirty ? "Save •" : "Save", 80, () => SaveRequested?.Invoke());
             Group("FILE");
-            Button("undo", "Undo", 72, Undo, dimmed: !CanUndo);
-            Button("redo", "Redo", 72, Redo, dimmed: !CanRedo);
+            Button("undo", narrow ? "" : "Undo", narrow ? 32 : 72, Undo, dimmed: !CanUndo);
+            Button("redo", narrow ? "" : "Redo", narrow ? 32 : 72, Redo, dimmed: !CanRedo);
             Group("EDIT");
-            Button("view", "Zoom fit", 94, ZoomToFit);
+            Button("view", narrow ? "" : "Zoom fit", narrow ? 32 : 94, ZoomToFit);
             Button("expand", "Expanded view", 132, OpenView);
             Group("VIEW");
         }
@@ -590,6 +592,11 @@ public sealed partial class Editor
         x += 8;
         Button("mute", "", 32, () => SoundOff = !SoundOff, active: SoundOff);
         Group("SIMULATE");
+        if (_view is null)
+        {
+            Button("assembler", "Assembler", 100, OpenAssembler);
+            Group("PROGRAM");
+        }
 
         if (_view is not null)
             layout.Labels.Add(new Label("Expanded view (read only) · zoom in to see NANDs", new Vector2(x + 4, 25), Warning));

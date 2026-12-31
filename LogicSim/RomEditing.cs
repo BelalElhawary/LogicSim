@@ -9,6 +9,34 @@ public sealed partial class Editor
         _view is null && _dialog is null && _selected.Count == 1 &&
         Canvas.Find(_selected.First()) is { Kind: NodeKind.Chip, Type: Project.RomName } rom ? rom : null;
 
+    /// <summary>The assembler is wanted. Whoever owns the editor shows it.</summary>
+    public event Action? AssemblerRequested;
+
+    private void OpenAssembler()
+    {
+        ReleaseControls();
+        _placing = null;
+        DropWire();
+        AssemblerRequested?.Invoke();
+    }
+
+    /// <summary>The ROM a program is for: the selected one, or the only one there is.</summary>
+    public int? RomToFill => _view is not null || ShowingProjects ? null
+        : (SelectedRom ?? (Canvas.Nodes.Where(n => n is { Kind: NodeKind.Chip, Type: Project.RomName }).Take(2).ToList() is [var only] ? only : null))?.Id;
+
+    /// <summary>Puts a program in a ROM. Returns what is wrong, or null.</summary>
+    public string? LoadRom(int id, byte[] bytes)
+    {
+        if (Canvas.Find(id) is not { Kind: NodeKind.Chip, Type: Project.RomName } rom) return "That ROM is no longer there.";
+        if (bytes.Length > Rom.Size) return $"The program is {bytes.Length} bytes, and a ROM holds {Rom.Size}.";
+        ClearSelection();
+        _selected.Add(id);
+        Fill(rom, bytes);
+        Commit();
+        _message = $"Loaded {bytes.Length} bytes into the ROM.";
+        return null;
+    }
+
     private static byte[] BytesOf(Node rom) => Convert.FromHexString(rom.Data ?? "");
 
     private void Fill(Node rom, byte[] bytes)
@@ -70,7 +98,7 @@ public sealed partial class Editor
         var bytes = BytesOf(rom);
         return
         [
-            "Paste hex from the clipboard,", "or drop a .bin file on the", "window while this is selected.",
+            "Write a program, paste hex,", "or drop a .bin file on the", "window while this is selected.",
             bytes.Length == 0 ? "It is empty." : $"{bytes.Length} bytes:",
             .. bytes.Take(48).Chunk(6).Select((row, i) => $"{i * 6:X2}:  {string.Join(' ', row.Select(b => $"{b:X2}"))}"),
         ];

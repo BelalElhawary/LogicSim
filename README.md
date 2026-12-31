@@ -16,7 +16,8 @@ Every built-in chip, from the adder to the RAM, is made of NAND gates, and you c
 - **Keeps wiring easy.** Wires route themselves around parts. Drag a line to move it, double-click to add a point, or
   join distant places by name with labels.
 - **Works with buses.** Wires carry 1, 4, 8 or 16 bits, and most parts come in every width.
-- **Runs your programs.** An [assembler](#programs-for-your-cpu) turns text into bytes for the ROM of a CPU you built.
+- **Runs your programs.** Write a program in the built-in [assembler](#programs-for-your-cpu) and put it straight into
+  the ROM of a CPU you built.
 - **Saves as you go.** There is undo and redo, projects save themselves, and unsaved work is rescued after a crash.
 
 | Truth tables on hover | A 4-bit adder, opened up |
@@ -61,6 +62,7 @@ An empty canvas offers a few small circuits to start from. To make your own:
 | <kbd>S</kbd> | Go on by one tick |
 | <kbd>W</kbd> | Next bus width |
 | <kbd>V</kbd> | Open up every chip, down to its NANDs |
+| <kbd>F4</kbd> | Open the assembler |
 | <kbd>F1</kbd> | All shortcuts |
 
 Your projects are kept in `%APPDATA%\LogicSim`.
@@ -73,16 +75,13 @@ dotnet publish LogicSim -c Release -r win-x64 --self-contained -o LogicSim/bin/p
 
 ## Programs for your CPU
 
-`LogicSim.Asm` is a small assembler for a CPU you have built. Start it with:
-
-```
-dotnet run --project LogicSim.Asm
-```
+LogicSim has an assembler for the CPU you build. Select a ROM and press **Write a program**, or press
+**Assembler** in the toolbar.
 
 ![A program with the bytes of each line beside it, the CPU's commands and the contents of the ROM](docs/assembler.png)
 
-Each line shows its bytes as you type, and mistakes are marked where they are. When the program is ready, press
-**Copy for ROM**, select a ROM in LogicSim and press **Paste hex**.
+Each line shows its bytes as you type, and mistakes are marked where they are. **Put in ROM** fills the ROM and takes you
+back to the circuit to see the program run.
 
 A program looks like [`programs/demo.asm`](programs/demo.asm):
 
@@ -104,7 +103,7 @@ result = 3          ; a place in RAM
 starts a comment.
 
 The commands come from a JSON file that describes your CPU, as in [`programs/cpu.json`](programs/cpu.json). Press
-**Edit** in the window to change it to fit yours:
+**Edit** in the assembler to change it to fit yours:
 
 ```json
 {
@@ -125,9 +124,9 @@ The commands come from a JSON file that describes your CPU, as in [`programs/cpu
 | `start` | Commands put in front of every program |
 | `code` | The command's number |
 | `value` | Whether a value goes with the command |
-| `about` | What the window says the command does |
+| `about` | What the assembler says the command does |
 
-It also works without a window. This writes `demo.hex` and `demo.bin` next to the program:
+`LogicSim.Asm` does the same from the command line. This writes `demo.hex` and `demo.bin` next to the program:
 
 ```
 dotnet run --project LogicSim.Asm -- programs/demo.asm
@@ -140,9 +139,9 @@ without feedback run straight through. Loops, such as latches, are simulated gat
 
 | Folder | |
 |---|---|
-| `LogicSim.Core` | Chips, compiler and simulator |
-| `LogicSim` | The editor, drawn with SkiaSharp in a Silk.NET window |
-| `LogicSim.Asm` | The assembler, with a window and a command line |
+| `LogicSim.Core` | Chips, compiler, simulator and assembler |
+| `LogicSim` | The editor and the assembler, drawn with SkiaSharp in a Silk.NET window |
+| `LogicSim.Asm` | The assembler as a command line tool |
 | `LogicSim.Tests` | Tests: `dotnet test LogicSim.Tests` |
 
 ## License

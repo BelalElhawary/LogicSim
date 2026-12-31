@@ -17,6 +17,7 @@ public sealed partial class Editor
         "redo" => "redo",
         "view" or "fit" => "fit",
         "expand" => "expand",
+        "assembler" or "rom.write" => "code",
         "close" => "back",
         "pause" => _runner.Paused ? "play" : "pause",
         "step" => "step",

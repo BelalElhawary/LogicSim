@@ -1,5 +1,5 @@
 // What your CPU understands. A byte is the command's code in the top bits
-// and, for some commands, a value in the bottom ones. "about" is what the assembler's window says of it.
+// and, for some commands, a value in the bottom ones. "about" is what the assembler shows beside it.
 {
   "valueBits": 4,
   "romSize": 256,

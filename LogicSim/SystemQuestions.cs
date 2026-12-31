@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace LogicSim.Asm;
+namespace LogicSim;
 
 /// <summary>Windows' own dialogs for files and for yes or no.</summary>
 internal sealed partial class SystemQuestions : IQuestions
@@ -20,7 +20,7 @@ internal sealed partial class SystemQuestions : IQuestions
         finally { Asking = false; }
     }
 
-    private int Box(string text, uint type) => While(() => MessageBox(Owner, text, "LogicSim Assembler", type));
+    private int Box(string text, uint type) => While(() => MessageBox(Owner, text, "LogicSim", type));
 
     [StructLayout(LayoutKind.Sequential)]
     private unsafe struct OpenFileName
@@ -91,10 +91,4 @@ internal sealed partial class SystemQuestions : IQuestions
     }
 
     public bool AskSure(string text) => !OperatingSystem.IsWindows() || Box(text, 0x4 | 0x30 | 0x100) == 6;
-
-    public void Tell(string text)
-    {
-        if (OperatingSystem.IsWindows()) Box(text, 0x10);
-        else Console.Error.WriteLine(text);
-    }
 }

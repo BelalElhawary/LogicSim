@@ -254,6 +254,7 @@ public sealed partial class Editor
         "tool.redo" => ("Do it again after all", "Ctrl+Y"),
         "tool.view" => ("Bring everything into view", "Home"),
         "tool.expand" => ("See every chip opened up, down to its gates", "V"),
+        "tool.assembler" => ("Write a program for a ROM", "F4"),
         "tool.pause" => (_runner.Paused ? "Let time run" : "Stop time, to look at one moment", "Space"),
         "tool.step" => ("Go on by a single tick", "S"),
         "tool.slower" => ("Slow the clock down", "−"),
@@ -262,6 +263,7 @@ public sealed partial class Editor
         "tool.chip" => ("Pack this circuit into a part you can use again", "Enter"),
         "tool.chip.save" => ("Update the chip everywhere it is used", "Enter"),
         "tool.chip.cancel" => ("Leave the chip as it was", "Esc"),
+        "side.rom.write" => ("Opens the assembler, and puts the program in this ROM", "F4"),
         "tool.help" => ("Every shortcut", "F1"),
         "side.renameall" or "menu.renameall" => ("They keep their name in common, and so stay joined", ""),
         "status.grid" => ("Show the grid", "F7"),
@@ -538,7 +540,7 @@ public sealed partial class Editor
                 ("drag", "A line, to move it"), ("double", "Add or remove a point"), ("right", "Color, and routing by itself")]),
             ("VIEW", [("wheel", "Zoom"), ("right-drag", "Move the view"), ("Home", "Everything in view"), ("F", "Selection in view"),
                 ("V", "Every chip opened up"), ("F7", "Grid"), ("F8", "Straight wires"), ("F9", "Snap")]),
-            ("RUNNING", [("Space", "Pause and run"), ("S", "One tick"), ("=", "Faster clock"), ("−", "Slower clock")]),
+            ("RUNNING", [("Space", "Pause and run"), ("S", "One tick"), ("=", "Faster clock"), ("−", "Slower clock"), ("F4", "Write a program for a ROM")]),
         ],
     ];
 

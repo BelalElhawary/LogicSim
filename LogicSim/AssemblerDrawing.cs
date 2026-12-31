@@ -1,13 +1,13 @@
 using System.Numerics;
+using LogicSim.Asm;
 using SkiaSharp;
+using static LogicSim.Editor;
 
-namespace LogicSim.Asm;
+namespace LogicSim;
 
-// What is where, the mouse, and the drawing. The look is that of LogicSim's own window.
+// What is where, the mouse, and the drawing.
 internal sealed partial class AssemblerView
 {
-    private const float ToolbarHeight = 58;
-    private const float StatusHeight = 28;
     private const float SideWidth = 300;
     private const float HeaderHeight = 24;
     private const float RowHeight = 24;
@@ -16,43 +16,20 @@ internal sealed partial class AssemblerView
     private const int BytesBeside = 3; // how many of a line's bytes fit beside it
     private const long DoubleClickTime = 400;
 
-    private static readonly SKColor Paper = new(255, 255, 255);
-    private static readonly SKColor Panel = new(250, 250, 251);
-    private static readonly SKColor PanelHeader = new(235, 236, 238);
-    private static readonly SKColor Edge = new(209, 212, 216);
-    private static readonly SKColor Rim = new(150, 158, 170);
-    private static readonly SKColor Accent = new(6, 150, 215);
-    private static readonly SKColor AccentSoft = new(204, 233, 247);
-    private static readonly SKColor Hover = new(227, 233, 239);
     private static readonly SKColor Here = new(240, 247, 252); // the line with the caret
-    private static readonly SKColor Low = new(148, 155, 166);
-    private static readonly SKColor Text = new(50, 54, 60);
-    private static readonly SKColor Muted = new(108, 115, 125);
-    private static readonly SKColor Danger = new(197, 48, 48);
     private static readonly SKColor Good = new(22, 130, 62);
     private static readonly SKColor CommandColor = new(0, 98, 160); // the same in the program, the list and the bytes
     private static readonly SKColor ValueColor = new(10, 120, 110);
     private static readonly SKColor NameColor = new(125, 65, 190);
     private static readonly SKColor IconColor = new(21, 118, 164);
 
-    private static readonly SKTypeface Sans = Plex("IBMPlexSans-Regular.ttf");
-    private static readonly SKTypeface SansBold = Plex("IBMPlexSans-SemiBold.ttf");
-    private static readonly SKTypeface MonoFace = Plex("IBMPlexMono-Regular.ttf");
-
-    private static SKTypeface Plex(string file)
-    {
-        using var stream = typeof(AssemblerView).Assembly.GetManifestResourceStream(file)
-                           ?? throw new InvalidOperationException($"The font {file} is missing.");
-        return SKTypeface.FromStream(stream);
-    }
-
     private readonly SKPaint _fill = new() { IsAntialias = true };
     private readonly SKPaint _stroke = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
     private readonly SKFont _font = new(Sans, 13);
     private readonly SKFont _small = new(Sans, 11);
     private readonly SKFont _bold = new(SansBold, 11);
-    private readonly SKFont _mono = new(MonoFace, 12);
-    private readonly SKFont _code = new(MonoFace, 14);
+    private readonly SKFont _mono = new(Mono, 12);
+    private readonly SKFont _code = new(Mono, 14);
 
     private sealed record Button(string Id, string Label, string? Icon, SKRect Rect, Action Run, string Tip)
     {
@@ -82,9 +59,10 @@ internal sealed partial class AssemblerView
     private float BytesLeft => NumberRight + 16;
     private float GutterWidth => BytesLeft + (4 + 3 * BytesBeside) * Advance + 14;
     private float SideLeft => _size.X - SideWidth;
+    private const float CodeTop = ToolbarHeight + HeaderHeight;
 
     /// <summary>Where the program is written, without what is beside it.</summary>
-    private SKRect CodeArea => new(GutterWidth, ToolbarHeight, SideLeft - 12, _size.Y - StatusHeight);
+    private SKRect CodeArea => new(GutterWidth, CodeTop, SideLeft - 12, _size.Y - StatusHeight);
     private int LinesInView => Math.Max(1, (int)(CodeArea.Height / LineHeight) - 1);
 
     private SKRect CommandArea
@@ -111,7 +89,7 @@ internal sealed partial class AssemblerView
     {
         var (area, length, at) = which switch
         {
-            Drag.Scrollbar => (new SKRect(0, ToolbarHeight, SideLeft, _size.Y - StatusHeight), CodeLength, _scroll.Y),
+            Drag.Scrollbar => (new SKRect(0, CodeTop, SideLeft, _size.Y - StatusHeight), CodeLength, _scroll.Y),
             Drag.CommandBar => (CommandArea, CommandLength, _commandScroll),
             _ => (ByteArea, ByteLength, _byteScroll),
         };
@@ -148,10 +126,10 @@ internal sealed partial class AssemblerView
         _groups.Clear();
         _rules.Clear();
         var x = 10f;
-        void Add(string id, string label, string icon, Action run, string tip, bool enabled = true)
+        void Add(string id, string label, string icon, Action run, string tip, bool enabled = true, bool primary = false)
         {
             var width = LineIcons.Size + 6 + _font.MeasureText(label) + 20;
-            buttons.Add(new Button(id, label, icon, SKRect.Create(x, 6, width, 28), run, tip) { Enabled = enabled });
+            buttons.Add(new Button(id, label, icon, SKRect.Create(x, 6, width, 28), run, tip) { Enabled = enabled, Primary = primary });
             x += width + 4;
         }
         void Close(string name, float from)
@@ -161,6 +139,9 @@ internal sealed partial class AssemblerView
             x += 13;
         }
         var start = x;
+        Add("back", "Back to circuit", "back", () => _later.Enqueue(Leave), "The program stays as it is  ·  Esc", primary: true);
+        Close("ASSEMBLER", start);
+        start = x;
         Add("new", "New", "page", () => _later.Enqueue(New), "Start an empty program  ·  Ctrl+N");
         Add("open", "Open", "folder", () => _later.Enqueue(Open), "Open a program  ·  Ctrl+O");
         Add("save", "Save", "disk", () => _later.Enqueue(() => Save(false)), "Save the program  ·  Ctrl+S, or Ctrl+Shift+S for another place", Dirty || ProgramPath is null);
@@ -171,11 +152,13 @@ internal sealed partial class AssemblerView
         Add("comment", "Comment", "comment", () => { Code.ToggleComment(); ShowCaret(); }, "Set the selected lines aside, or bring them back  ·  Ctrl+/");
         Close("EDIT", start);
         start = x;
+        Add("copy", "Copy hex", "copy", CopyBytes, "Copy the bytes, for Paste hex in a ROM  ·  Ctrl+Shift+C", Ready);
         Add("export", "Write files", "export", () => _later.Enqueue(Export), "Write a .hex and a .bin beside the program  ·  Ctrl+E", Ready);
         Close("OUTPUT", start);
 
-        buttons.Add(new Button("copy", "Copy for ROM", "copy", SKRect.Create(_size.X - 158, 7, 148, 30), () => _later.Enqueue(CopyForRom),
-            Ready ? "Copy the bytes, to paste into a ROM in LogicSim  ·  F5" : "There is a mistake to put right first") { Enabled = Ready, Primary = true });
+        buttons.Add(new Button("rom", "Put in ROM", "memory", SKRect.Create(_size.X - 138, 7, 128, 30), () => _later.Enqueue(PutInRom),
+            !Ready ? "There is a mistake to put right first" : FillRom is null ? "Select a ROM in the circuit first" : "Fill the ROM with this program and go back to the circuit  ·  F5")
+            { Enabled = Ready && FillRom is not null, Primary = true });
 
         var top = ToolbarHeight + HeaderHeight + 9;
         buttons.Add(new Button("cpu.edit", "Edit", "pencil", SKRect.Create(_size.X - 74, top, 64, 26), () => _later.Enqueue(EditCpu),
@@ -222,7 +205,7 @@ internal sealed partial class AssemblerView
 
     // ---- mouse ----------------------------------------------------------------------------
 
-    private int LineAt(float y) => Math.Clamp((int)MathF.Floor((y - ToolbarHeight + _scroll.Y) / LineHeight), 0, Code.LineCount - 1);
+    private int LineAt(float y) => Math.Clamp((int)MathF.Floor((y - CodeTop + _scroll.Y) / LineHeight), 0, Code.LineCount - 1);
 
     private int PositionAt(Vector2 at) => Code.PositionAt(LineAt(at.Y), (at.X - GutterWidth - 8 + _scroll.X) / Advance);
 
@@ -248,7 +231,7 @@ internal sealed partial class AssemblerView
             }
         if (CommandAt(at) is { } command) Write(command);
         else if (ByteAt(at) is { Number: > 0 } line) GoToLine(line.Number - 1);
-        else if (at.Y >= ToolbarHeight && at.Y < _size.Y - StatusHeight && at.X < CodeArea.Right)
+        else if (at.Y >= CodeTop && at.Y < _size.Y - StatusHeight && at.X < CodeArea.Right)
         {
             if (at.X < GutterWidth) // beside the program: whole lines
             {
@@ -343,7 +326,7 @@ internal sealed partial class AssemblerView
     {
         Recheck();
         Resize(width, height);
-        canvas.Clear(Paper);
+        canvas.Clear(Card);
         DrawProgram(canvas);
         DrawSide(canvas);
         DrawBars(canvas);
@@ -420,7 +403,13 @@ internal sealed partial class AssemblerView
 
     private void DrawProgram(SKCanvas canvas)
     {
-        var area = new SKRect(0, ToolbarHeight, SideLeft, _size.Y - StatusHeight);
+        Fill(canvas, new SKRect(0, ToolbarHeight, SideLeft, CodeTop), PanelHeader);
+        Say(canvas, "LINE", NumberRight, ToolbarHeight + 16, Muted, _bold, SKTextAlign.Right);
+        Say(canvas, "AT", BytesLeft, ToolbarHeight + 16, Muted, _bold);
+        Say(canvas, "BYTES", BytesLeft + 4 * Advance, ToolbarHeight + 16, Muted, _bold);
+        Say(canvas, ProgramName + (Dirty ? "  •  not saved" : ""), GutterWidth + 8, ToolbarHeight + 16, Text, _bold);
+
+        var area = new SKRect(0, CodeTop, SideLeft, _size.Y - StatusHeight);
         canvas.Save();
         canvas.ClipRect(area);
         Fill(canvas, new SKRect(0, area.Top, GutterWidth, area.Bottom), Panel);
@@ -609,9 +598,9 @@ internal sealed partial class AssemblerView
             var color = i < split ? CommandColor : ValueColor;
             var on = (bits >> (7 - i) & 1) != 0;
             var box = SKRect.Create(left + i * cell + (i < split ? 0 : split == 0 ? 0 : 6), top + 12, cell - 3, 26);
-            Fill(canvas, box, on ? color : Paper, 3);
+            Fill(canvas, box, on ? color : Card, 3);
             Frame(canvas, box, color.WithAlpha(150), 3);
-            Say(canvas, on ? "1" : "0", box.MidX, box.MidY + 5, on ? Paper : color, _mono, SKTextAlign.Center);
+            Say(canvas, on ? "1" : "0", box.MidX, box.MidY + 5, on ? Card : color, _mono, SKTextAlign.Center);
         }
         Say(canvas, "=", left + 8 * cell + 16, top + 30, Muted, _mono, SKTextAlign.Center);
         Say(canvas, $"{bits:X2}", left + 8 * cell + 42, top + 31, Text, _code, SKTextAlign.Center);
@@ -643,7 +632,7 @@ internal sealed partial class AssemblerView
         else if (Ready)
         {
             LineIcons.Draw(canvas, "check", new Vector2(18, status.MidY), Good, _bold);
-            Say(canvas, $"{Count(Result.Program.Count)}, ready for the ROM", 32, baseline, Good);
+            Say(canvas, $"{Count(Result.Program.Count)}, {(FillRom is null ? "no mistakes. Select a ROM in the circuit to put it there" : "ready for the ROM")}", 32, baseline, Good);
         }
         Say(canvas, $"Line {Code.CaretLine + 1}   Column {Code.ColumnOf(Code.Caret) + 1}", _size.X - 14, baseline, Muted, align: SKTextAlign.Right);
 
@@ -653,9 +642,9 @@ internal sealed partial class AssemblerView
             if (button.Icon is null) continue; // the mistake in the status bar is drawn above
             if (button.Primary) Fill(canvas, button.Rect, !button.Enabled ? PanelHeader : over ? new SKColor(5, 132, 189) : Accent, 3);
             else if (over) Fill(canvas, button.Rect, Hover, 3);
-            else if (button.Framed) Fill(canvas, button.Rect, Paper, 3);
+            else if (button.Framed) Fill(canvas, button.Rect, Card, 3);
             if (button.Framed) Frame(canvas, button.Rect, Edge, 3);
-            var ink = !button.Enabled ? Low : button.Primary ? Paper : Text;
+            var ink = !button.Enabled ? Low : button.Primary ? Card : Text;
             var left = button.Rect.MidX - (LineIcons.Size + 6 + _font.MeasureText(button.Label)) / 2;
             LineIcons.Draw(canvas, button.Icon, new Vector2(left + LineIcons.Size / 2, button.Rect.MidY),
                 button.Enabled && !button.Primary ? IconColor : ink, _bold);
@@ -670,7 +659,7 @@ internal sealed partial class AssemblerView
         var width = _font.MeasureText(text) + 32;
         var box = SKRect.Create((SideLeft - width) / 2, _size.Y - StatusHeight - 46, width, 32);
         Fill(canvas, box, Text, 4);
-        Say(canvas, text, box.Left + 16, box.MidY + 5, Paper);
+        Say(canvas, text, box.Left + 16, box.MidY + 5, Card);
     }
 
     private void DrawTip(SKCanvas canvas)
@@ -685,7 +674,7 @@ internal sealed partial class AssemblerView
         }
         if (text is null && ByteAt(_mouse) is { } item)
             text = item.Number == 0 ? $"{item.Source}: the CPU's file puts this first" : $"Line {item.Number}: {item.Source}";
-        if (text is null && _mouse.X >= 0 && _mouse.X < GutterWidth && _mouse.Y > ToolbarHeight && _mouse.Y < _size.Y - StatusHeight)
+        if (text is null && _mouse.X >= 0 && _mouse.X < GutterWidth && _mouse.Y > CodeTop && _mouse.Y < _size.Y - StatusHeight)
             text = "The line, where its bytes are in the ROM, and the bytes";
         if (text is null) return;
         text = Shortened(text, _size.X - 40, _small);
@@ -693,7 +682,7 @@ internal sealed partial class AssemblerView
         var top = _mouse.Y + 48 > _size.Y ? _mouse.Y - 34 : _mouse.Y + 20;
         var box = SKRect.Create(Math.Clamp(_mouse.X - 10, 6, _size.X - width - 6), top, width, 24);
         Fill(canvas, box, Text, 3);
-        Say(canvas, text, box.Left + 8, box.MidY + 4, Paper, _small);
+        Say(canvas, text, box.Left + 8, box.MidY + 4, Card, _small);
     }
 
     public void Dispose()

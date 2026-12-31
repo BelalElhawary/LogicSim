@@ -1,9 +1,10 @@
 using System.Numerics;
 using System.Text.Json;
+using LogicSim.Asm;
 using Silk.NET.Input;
 using SkiaSharp;
 
-namespace LogicSim.Asm;
+namespace LogicSim;
 
 /// <summary>The questions that need a window of the system's own.</summary>
 internal interface IQuestions
@@ -21,8 +22,8 @@ internal interface IQuestions
 }
 
 /// <summary>
-/// The window's contents: the program being written, with the bytes it turns into beside it. This part keeps the
-/// text and the files and takes the keys; the other part arranges and draws.
+/// The assembler, over the whole window: the program being written, with the bytes it turns into beside it. This
+/// part keeps the text and the files and takes the keys; the other part arranges and draws.
 /// </summary>
 internal sealed partial class AssemblerView : IDisposable
 {
@@ -57,11 +58,16 @@ internal sealed partial class AssemblerView : IDisposable
     public Checked Result { get; private set; } = new([], []);
     public string Message => Environment.TickCount64 < _messageUntil ? _message : "";
     public bool Dirty => Code.Text != _saved;
-    public string Title => $"{ProgramName}{(Dirty ? " *" : "")} — LogicSim Assembler";
     private string ProgramName => ProgramPath is null ? "New program" : Path.GetFileName(ProgramPath);
 
     public Func<string?> ReadClipboard { get; set; } = () => null;
     public Action<string> WriteClipboard { get; set; } = _ => { };
+
+    /// <summary>Puts the bytes in the ROM the program is for. Returns what is wrong, or null. Null if there is no such ROM.</summary>
+    public Func<byte[], string?>? FillRom { get; set; }
+
+    /// <summary>Back to the circuit is wanted.</summary>
+    public Action Leave { get; set; } = () => { };
 
     /// <summary>Shows a file in whatever the user edits such files with.</summary>
     public Action<string> OpenElsewhere { get; set; } = _ => { };
@@ -234,7 +240,7 @@ internal sealed partial class AssemblerView : IDisposable
         };
     }
 
-    /// <summary>Asks what is to happen to unsaved changes. False if the window is to stay open.</summary>
+    /// <summary>Asks what is to happen to unsaved changes when all of LogicSim closes. False if it is to stay open.</summary>
     public bool MayClose() => MayLeave();
 
     private void New()
@@ -302,7 +308,16 @@ internal sealed partial class AssemblerView : IDisposable
         Tell("Save the file there, and the change shows up here.");
     }
 
-    private void CopyForRom()
+    private void PutInRom()
+    {
+        Recheck();
+        if (!Ready) GoToProblem();
+        else if (FillRom is null) Tell("Which ROM? Go back, select one, and open the assembler from there.");
+        else if (FillRom([.. Result.Program.Select(l => l.Byte)]) is { } problem) Tell(problem);
+        else Leave(); // to see it run
+    }
+
+    private void CopyBytes()
     {
         Recheck();
         if (!Ready)
@@ -311,7 +326,7 @@ internal sealed partial class AssemblerView : IDisposable
             return;
         }
         WriteClipboard(Assembler.ToHex(Result.Program));
-        Tell($"Copied {Count(Result.Program.Count)}. In LogicSim, select a ROM and press Paste hex.");
+        Tell($"Copied {Count(Result.Program.Count)}, for Paste hex in a ROM.");
     }
 
     private void Export()
@@ -386,6 +401,7 @@ internal sealed partial class AssemblerView : IDisposable
                 case Key.Z when !shift: Code.Undo(); break;
                 case Key.Z or Key.Y: Code.Redo(); break;
                 case Key.A: Code.Select(0, Code.Text.Length); return; // and the view stays where it is
+                case Key.C when shift: CopyBytes(); return;
                 case Key.C: Copy(); return;
                 case Key.X:
                     Copy();
@@ -407,7 +423,8 @@ internal sealed partial class AssemblerView : IDisposable
         else
             switch (key)
             {
-                case Key.F5: _later.Enqueue(CopyForRom); return;
+                case Key.F5: _later.Enqueue(PutInRom); return;
+                case Key.Escape or Key.F4: _later.Enqueue(Leave); return;
                 case Key.F8: GoToProblem(); return;
                 case Key.Left: Code.MoveTo(Code.HasSelection && !shift ? Code.Start : Code.Caret - 1, shift); break;
                 case Key.Right: Code.MoveTo(Code.HasSelection && !shift ? Code.End : Code.Caret + 1, shift); break;

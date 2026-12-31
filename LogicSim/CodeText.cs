@@ -1,4 +1,4 @@
-namespace LogicSim.Asm;
+namespace LogicSim;
 
 /// <summary>Text of many lines with a caret, a selection and a way back. Lines end in \n and count from 0.</summary>
 internal sealed class CodeText

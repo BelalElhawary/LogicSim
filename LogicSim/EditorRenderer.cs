@@ -14,22 +14,22 @@ public sealed partial class Editor
     private static readonly SKColor GridMajor = new(207, 212, 218);
     private static readonly SKColor GridAxis = new(160, 168, 178);
     private static readonly SKColor Crosshair = new(70, 80, 95, 100);
-    private static readonly SKColor Panel = new(250, 250, 251);
-    private static readonly SKColor PanelHeader = new(235, 236, 238);
+    internal static readonly SKColor Panel = new(250, 250, 251);
+    internal static readonly SKColor PanelHeader = new(235, 236, 238);
     private static readonly SKColor Body = new(228, 231, 235);
-    private static readonly SKColor Edge = new(209, 212, 216);
+    internal static readonly SKColor Edge = new(209, 212, 216);
     private static readonly SKColor Outline = new(120, 128, 140);
-    private static readonly SKColor Accent = new(6, 150, 215);
-    private static readonly SKColor AccentSoft = new(204, 233, 247);
-    private static readonly SKColor Hover = new(227, 233, 239);
+    internal static readonly SKColor Accent = new(6, 150, 215);
+    internal static readonly SKColor AccentSoft = new(204, 233, 247);
+    internal static readonly SKColor Hover = new(227, 233, 239);
     private static readonly SKColor Crossing = new(46, 150, 90);
-    private static readonly SKColor Low = new(148, 155, 166);
-    private static readonly SKColor Text = new(50, 54, 60);
-    private static readonly SKColor Muted = new(108, 115, 125);
+    internal static readonly SKColor Low = new(148, 155, 166);
+    internal static readonly SKColor Text = new(50, 54, 60);
+    internal static readonly SKColor Muted = new(108, 115, 125);
     private static readonly SKColor Warning = new(176, 108, 0);
-    private static readonly SKColor Danger = new(197, 48, 48);
-    private static readonly SKColor Card = new(255, 255, 255);   // the body of a part
-    private static readonly SKColor Rim = new(150, 158, 170);    // and its border
+    internal static readonly SKColor Danger = new(197, 48, 48);
+    internal static readonly SKColor Card = new(255, 255, 255);   // the body of a part
+    internal static readonly SKColor Rim = new(150, 158, 170);    // and its border
     private static readonly SKColor Ink = new(84, 92, 104);      // gate symbols
     private static readonly SKColor Shade = new(30, 40, 60, 28); // the shadow parts cast
 
@@ -61,9 +61,9 @@ public sealed partial class Editor
 
     private readonly SKPaint _fill = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
     private readonly SKPaint _stroke = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
-    private static readonly SKTypeface Sans = Plex("IBMPlexSans-Regular.ttf");
-    private static readonly SKTypeface SansBold = Plex("IBMPlexSans-SemiBold.ttf");
-    private static readonly SKTypeface Mono = Plex("IBMPlexMono-Regular.ttf");
+    internal static readonly SKTypeface Sans = Plex("IBMPlexSans-Regular.ttf");
+    internal static readonly SKTypeface SansBold = Plex("IBMPlexSans-SemiBold.ttf");
+    internal static readonly SKTypeface Mono = Plex("IBMPlexMono-Regular.ttf");
 
     private static SKTypeface Plex(string file)
     {

@@ -1,32 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- Also a command line tool, so not WinExe; see app.manifest. -->
     <OutputType>Exe</OutputType>
-    <ApplicationIcon>..\LogicSim\app.ico</ApplicationIcon>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Shared with LogicSim, so that both look the same. -->
-    <Compile Include="..\LogicSim\LineIcons.cs" Link="LineIcons.cs" />
-    <!-- IBM Plex, under the SIL Open Font License (Fonts/OFL.txt). -->
-    <EmbeddedResource Include="..\LogicSim\Fonts\*.ttf" LogicalName="%(Filename)%(Extension)" />
-    <None Include="..\LogicSim\Fonts\OFL.txt" Link="Fonts\OFL.txt" CopyToOutputDirectory="PreserveNewest" />
-    <EmbeddedResource Include="..\LogicSim\app.ico" LogicalName="app.ico" />
-    <!-- What the window starts with the first time. -->
-    <EmbeddedResource Include="..\programs\cpu.json" LogicalName="cpu.json" />
-    <EmbeddedResource Include="..\programs\demo.asm" LogicalName="demo.asm" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Silk.NET.Input" Version="2.23.0" />
-    <PackageReference Include="Silk.NET.Windowing" Version="2.23.0" />
-    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <ProjectReference Include="..\LogicSim.Core\LogicSim.Core.csproj" />
   </ItemGroup>
 
 </Project>

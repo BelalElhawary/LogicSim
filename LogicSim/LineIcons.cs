@@ -3,7 +3,7 @@ using SkiaSharp;
 
 namespace LogicSim;
 
-/// <summary>Small line icons, drawn here so that they are sharp at any scale and need no files. The assembler uses them too.</summary>
+/// <summary>Small line icons, drawn here so that they are sharp at any scale and need no files.</summary>
 internal static class LineIcons
 {
     public const float Size = 16;
@@ -235,6 +235,11 @@ internal static class LineIcons
                 break;
             case "library":
                 foreach (var (x, y) in new[] { (2, 2), (9, 2), (2, 9), (9, 9) }) Box(x, y, 5, 5);
+                break;
+            case "code": // </>
+                Open((5, 4), (1, 8), (5, 12));
+                Open((11, 4), (15, 8), (11, 12));
+                Line(9.5f, 2.5f, 6.5f, 13.5f);
                 break;
             case "page": // a new, empty one
                 Open((9, 2), (3, 2), (3, 14), (13, 14), (13, 6), (9, 2), (9, 6), (13, 6));

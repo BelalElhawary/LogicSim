@@ -160,6 +160,40 @@ public sealed class AssemblerViewTests : IDisposable
     }
 
     [Fact]
+    public void PutsTheProgramInTheRomAndGoesBack()
+    {
+        var project = new LogicSim.Core.Project();
+        using var editor = new Editor(project);
+        var asked = 0;
+        editor.AssemblerRequested += () => asked++;
+        Assert.Null(editor.RomToFill);
+        var rom = project.Canvas.Add(LogicSim.Core.NodeKind.Chip, 0, 0, LogicSim.Core.Project.RomName);
+        Assert.Equal(rom.Id, editor.RomToFill); // the only one there is
+        project.Canvas.Add(LogicSim.Core.NodeKind.Chip, 200, 0, LogicSim.Core.Project.RomName);
+        Assert.Null(editor.RomToFill);          // which one?
+        editor.KeyDown(EditorKey.Assembler);
+        Assert.Equal(1, asked);
+
+        using var view = View();
+        var left = 0;
+        view.Leave = () => left++;
+        Press(view, Key.F5);
+        Assert.Contains("Which ROM", view.Message);
+        view.FillRom = bytes => editor.LoadRom(rom.Id, bytes);
+        Draw(view);
+        Click(view, "rom");
+        Assert.Equal(1, left);
+        Assert.Equal("001523425310633170", rom.Data);
+        Assert.Equal(rom.Id, editor.RomToFill); // selected now
+        editor.KeyDown(EditorKey.Undo);
+        Assert.Null(project.Canvas.Find(rom.Id)!.Data);
+        Assert.NotNull(editor.LoadRom(rom.Id, new byte[257]));
+        Assert.NotNull(editor.LoadRom(9999, [1]));
+        Press(view, Key.Escape);
+        Assert.Equal(2, left);
+    }
+
+    [Fact]
     public void TypingShowsTheBytesAndMistakesAreFound()
     {
         Put("cpu.json", Cpu);
@@ -168,11 +202,11 @@ public sealed class AssemblerViewTests : IDisposable
         Assert.False(view.Ready);
         Assert.Equal(3, Assert.Single(view.Result.Problems).Number);
         Press(view, Key.Home, control: true);
-        Press(view, Key.F5); // cannot be copied yet, so it goes to what is wrong
+        Press(view, Key.F5); // cannot go anywhere yet, so it shows what is wrong
         Assert.Equal("", _clipboard);
         Assert.Equal("LDI 77", view.Code.Selected);
         Type(view, "LDI 7");
-        Press(view, Key.F5);
+        Press(view, Key.C, control: true, shift: true);
         Assert.Equal("00 15 70 17", _clipboard);
     }
 
@@ -344,7 +378,7 @@ public sealed class AssemblerViewTests : IDisposable
         _answers.Keep = false;
         using var view = View();
         Key[] keys = [Key.Left, Key.Right, Key.Up, Key.Down, Key.Home, Key.End, Key.PageUp, Key.PageDown, Key.Backspace, Key.Delete, Key.Enter,
-            Key.Tab, Key.A, Key.C, Key.X, Key.V, Key.Z, Key.Y, Key.N, Key.O, Key.S, Key.E, Key.Slash, Key.Equal, Key.Minus, Key.F5, Key.F8];
+            Key.Tab, Key.A, Key.C, Key.X, Key.V, Key.Z, Key.Y, Key.N, Key.O, Key.S, Key.E, Key.Slash, Key.Equal, Key.Minus, Key.F5, Key.F8, Key.Escape];
         const string letters = "LDIOUTx19 ;:=,.\t\"é";
         for (var step = 0; step < 4000; step++)
         {

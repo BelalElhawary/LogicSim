@@ -11,7 +11,8 @@ using SkiaSharp;
 namespace LogicSim;
 
 /// <summary>Silk.NET window with an OpenGL context that Skia draws into.</summary>
-internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? screenshot, bool browse, float? chosenScale)
+internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? screenshot, bool browse, float? chosenScale,
+    string data, bool startInAssembler, string? program)
 {
     private const uint Rgba8 = 0x8058;
     private const int SaveEvery = 30_000; // milliseconds, while there is something to save
@@ -35,6 +36,10 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
     private float _scale = 1;       // how much larger than one pixel everything is drawn, as set for the display
     private ExceptionDispatchInfo? _failure;
     private PointerShape _pointer;
+    private readonly SystemQuestions _questions = new();
+    private AssemblerView? _assembler; // made when first asked for, and kept, with the program in it
+    private bool _assembling;          // it covers the window
+    private bool _pressedInEditor;     // so that is where the button is released
 
     /// <summary>Where the open project is kept; null if none is open.</summary>
     private string? SavePath => shelf is null ? file : shelf.Current is { } name ? shelf.PathOf(name) : null;
@@ -62,10 +67,37 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
                 Save();
             });
         };
-        _window.FileDrop += files => Guard(() => { if (files.Length > 0) _editor.DropFile(files[0]); });
+        _window.FileDrop += files => Guard(() =>
+        {
+            if (files.Length == 0) return;
+            if (!_assembling && !_editor.ShowingProjects && IsProgram(files[0])) ShowAssembler();
+            if (_assembling) _assembler!.DropFile(files[0]);
+            else _editor.DropFile(files[0]);
+        });
         _window.Closing += OnClosing;
         _window.Run();
         _window.Dispose();
+    }
+
+    public static bool IsProgram(string path) => Path.GetExtension(path).Equals(".asm", StringComparison.OrdinalIgnoreCase);
+
+    private void ShowAssembler(string? path = null)
+    {
+        _assembler ??= new AssemblerView(_questions, data, path)
+        {
+            Leave = () => (_assembling, _held) = (false, null),
+            OpenElsewhere = OpenElsewhere,
+        };
+        ConnectClipboard();
+        var editor = _editor;
+        _assembler.FillRom = editor.RomToFill is { } rom ? bytes => editor.LoadRom(rom, bytes) : null;
+        (_assembling, _held) = (true, null);
+    }
+
+    private static void OpenElsewhere(string path)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (System.ComponentModel.Win32Exception) { System.Diagnostics.Process.Start("notepad.exe", [path]); } // nothing is set up for such files
     }
 
     // These are called from native code, which an exception cannot pass through; the next frame throws it.
@@ -84,6 +116,9 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
         _editor.Project.Save(shelf?.PathOf(name) ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, name + ".json"));
         return name;
     }
+
+    /// <summary>The same for the program in the assembler. Returns the file, or null.</summary>
+    public string? RescueProgram() => screenshot is null ? _assembler?.Rescue() : null;
 
     private Editor Start()
     {
@@ -112,6 +147,7 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
     {
         editor.Shelf = shelf;
         editor.SaveRequested += Save;
+        editor.AssemblerRequested += () => ShowAssembler();
         editor.ShowFilesRequested += folder => System.Diagnostics.Process.Start(
             new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
         editor.OpenRequested += (project, name) => _next = (project, name);
@@ -152,6 +188,9 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
             catch (Silk.NET.GLFW.GlfwException) { return ""; }
         };
         _editor.WriteClipboard = text => keyboard.ClipboardText = text;
+        if (_assembler is null) return;
+        _assembler.ReadClipboard = _editor.ReadClipboard;
+        _assembler.WriteClipboard = _editor.WriteClipboard;
     }
 
     private void SetIcon()
@@ -171,6 +210,7 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
     {
         SetIcon();
         SetSize();
+        _questions.Owner = _window.Native?.Win32?.Hwnd ?? 0;
         _gl = GRGlInterface.Create(name => _window.GLContext!.TryGetProcAddress(name, out var address) ? address : 0)
               ?? throw new InvalidOperationException("Could not load OpenGL.");
         _context = GRContext.CreateGl(_gl) ?? throw new InvalidOperationException("Could not start Skia on OpenGL.");
@@ -178,24 +218,52 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
         _input = _window.CreateInput();
         foreach (var mouse in _input.Mice)
         {
-            mouse.MouseDown += (m, button) => Guard(() => { if (Map(button) is { } b) _editor.MouseDown(Position(m.Position), b, ShiftHeld); });
-            mouse.MouseUp += (m, button) => Guard(() => { if (Map(button) is { } b) _editor.MouseUp(Position(m.Position), b); });
-            mouse.MouseMove += (_, position) => Guard(() => _editor.MouseMove(Position(position)));
-            mouse.Scroll += (_, wheel) => Guard(() => _editor.Scroll(wheel.Y));
+            mouse.MouseDown += (m, button) => Guard(() =>
+            {
+                if (Map(button) is not { } b) return;
+                _pressedInEditor = !_assembling;
+                if (!_assembling) _editor.MouseDown(Position(m.Position), b, ShiftHeld);
+                else if (b == PointerButton.Left) _assembler!.MouseDown(Position(m.Position), ShiftHeld);
+            });
+            mouse.MouseUp += (m, button) => Guard(() =>
+            {
+                if (Map(button) is not { } b) return;
+                if (_pressedInEditor) _editor.MouseUp(Position(m.Position), b); // even if the press opened the assembler
+                else if (b == PointerButton.Left) _assembler?.MouseUp();
+            });
+            mouse.MouseMove += (_, position) => Guard(() =>
+            {
+                if (_assembling) _assembler!.MouseMove(Position(position));
+                else _editor.MouseMove(Position(position));
+            });
+            mouse.Scroll += (_, wheel) => Guard(() =>
+            {
+                if (_assembling) _assembler!.Scroll(wheel.Y, ControlHeld);
+                else _editor.Scroll(wheel.Y);
+            });
         }
         foreach (var keyboard in _input.Keyboards)
         {
             keyboard.KeyDown += (k, key, _) => Guard(() => OnKey(k, key));
             keyboard.KeyUp += (_, key, _) => Guard(() => OnKeyUp(key));
-            keyboard.KeyChar += (_, character) => Guard(() => _editor.TextInput(character));
+            keyboard.KeyChar += (_, character) => Guard(() =>
+            {
+                if (_assembling) _assembler!.TextInput(character);
+                else _editor.TextInput(character);
+            });
         }
         ConnectClipboard();
+        if (startInAssembler) ShowAssembler(program);
 
         // A screenshot run plays silently: it still exercises the audio code.
         _speaker = Speaker.TryOpen(volume: screenshot is null ? 0.08f : 0);
     }
 
     private bool ShiftHeld => _input.Keyboards.Any(k => k.IsKeyPressed(Key.ShiftLeft) || k.IsKeyPressed(Key.ShiftRight));
+
+    // AltGr, for the third sign on a key, is told as Control and Alt together.
+    private bool ControlHeld => _input.Keyboards.Any(k =>
+        (k.IsKeyPressed(Key.ControlLeft) || k.IsKeyPressed(Key.ControlRight)) && !k.IsKeyPressed(Key.AltRight));
 
     // Windows measures the pointer in pixels, a Mac in points; the editor in neither once a scale is set.
     private Vector2 Position(Vector2 position) =>
@@ -221,8 +289,10 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
 
     private void SetPointer()
     {
-        if (_editor.Pointer == _pointer || _input.Mice.Count == 0) return;
-        _pointer = _editor.Pointer;
+        var wanted = !_assembling ? _editor.Pointer
+            : _assembler!.OverText ? PointerShape.Text : _assembler.OverButton ? PointerShape.Hand : default;
+        if (wanted == _pointer || _input.Mice.Count == 0) return;
+        _pointer = wanted;
         var cursor = _input.Mice[0].Cursor;
         var shape = _pointer switch
         {
@@ -238,6 +308,12 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
 
     private void OnKey(IKeyboard keyboard, Key key)
     {
+        if (_assembling)
+        {
+            if (_held != key) (_held, _repeatAt) = (RepeatsInText(key) ? key : null, Environment.TickCount64 + 400);
+            _assembler!.KeyDown(key, ControlHeld, ShiftHeld);
+            return;
+        }
         var control = keyboard.IsKeyPressed(Key.ControlLeft) || keyboard.IsKeyPressed(Key.ControlRight);
         if (_editor.IsPrompting)
         {
@@ -324,6 +400,7 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
             Key.F => EditorKey.Focus,
             Key.F1 => EditorKey.Help,
             Key.F2 => EditorKey.Rename,
+            Key.F4 => EditorKey.Assembler,
             Key.F7 => EditorKey.ToggleGrid,
             Key.F8 => EditorKey.ToggleOrtho,
             Key.F9 => EditorKey.ToggleSnap,
@@ -395,11 +472,15 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
         return held;
     }
 
+    // Keys that type something repeat by themselves.
+    private static bool RepeatsInText(Key key) => key is Key.Left or Key.Right or Key.Up or Key.Down or Key.PageUp or Key.PageDown
+        or Key.Backspace or Key.Delete or Key.Enter or Key.KeypadEnter or Key.Tab or Key.Z or Key.Y;
+
     private void RepeatHeldKey()
     {
         if (_held is not { } key) return;
         var keyboard = _input.Keyboards.FirstOrDefault(k => k.IsKeyPressed(key));
-        if (keyboard is null || !_editor.IsPrompting) _held = null;
+        if (keyboard is null || !_editor.IsPrompting && !_assembling) _held = null;
         else if (Environment.TickCount64 >= _repeatAt)
         {
             _repeatAt = Environment.TickCount64 + 40;
@@ -426,6 +507,7 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
         RepeatHeldKey();
         _editor.SetGamepad(ReadGamepads());
         _editor.Update();
+        if (_assembling) _assembler!.Update();
 
         var size = _window.FramebufferSize;
         if (size.X <= 0 || size.Y <= 0 || _window.Size.X <= 0) // minimized
@@ -444,9 +526,13 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
         var canvas = _surface.Canvas;
         canvas.Save();
         canvas.Scale(_scale);
-        if (_fit) _editor.ShowAll(size.X / _scale, size.Y / _scale);
-        _fit = false;
-        _editor.Draw(canvas, size.X / _scale, size.Y / _scale);
+        if (_assembling) _assembler!.Draw(canvas, size.X / _scale, size.Y / _scale);
+        else
+        {
+            if (_fit) _editor.ShowAll(size.X / _scale, size.Y / _scale);
+            _fit = false;
+            _editor.Draw(canvas, size.X / _scale, size.Y / _scale);
+        }
         canvas.Restore();
         _context.Flush();
         SetPointer();
@@ -487,7 +573,14 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
 
     private void OnClosing()
     {
+        if (_questions.Asking) // Windows still delivers messages while a question is open, but it comes first
+        {
+            _window.IsClosing = false;
+            return;
+        }
         Guard(Save);
+        var leave = true;
+        Guard(() => leave = screenshot is not null || _assembler?.MayClose() != false);
         if (_failure is not null) // left to the next frame, so that it is told and the work rescued
         {
             _window.IsClosing = false;
@@ -498,8 +591,14 @@ internal sealed class EditorWindow(ProjectShelf? shelf, string? file, string? sc
             _window.IsClosing = false;
             return;
         }
+        if (!leave)
+        {
+            _window.IsClosing = false;
+            return;
+        }
         shelf?.Close();
         _editor.Dispose();
+        _assembler?.Dispose();
         _speaker?.Dispose();
         DisposeSurface();
         _input.Dispose();
