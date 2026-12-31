@@ -1,77 +1,90 @@
 namespace LogicSim.Core;
 
-internal static class Graph
+/// <summary>
+/// The strongly connected components of a netlist's gates: those in a loop together, and every other gate on its
+/// own. They come in evaluation order: dependencies first.
+/// </summary>
+internal sealed class Graph
 {
-    /// <summary>
-    /// Strongly connected components of the gates (Tarjan, iterative so deep circuits do not
-    /// overflow the stack). Components come out in evaluation order: dependencies first.
-    /// </summary>
-    public static List<int[]> Components(Netlist netlist, Gate[] gates, IEnumerable<int> roots)
+    private readonly Netlist _netlist;
+    private readonly int[] _gates; // component after component
+    private readonly int[] _ends;  // where each of them ends
+
+    public int Count { get; }
+    public int GateCount { get; }
+
+    public ReadOnlySpan<int> this[int component]
     {
-        var first = netlist.FirstGate;
-        var index = new int[gates.Length]; // 0 = unvisited
+        get
+        {
+            var start = component == 0 ? 0 : _ends[component - 1];
+            return _gates.AsSpan(start, _ends[component] - start);
+        }
+    }
+
+    /// <summary>Finds what the roots depend on (Tarjan, iterative so deep circuits do not overflow the stack).</summary>
+    public Graph(Netlist netlist, IEnumerable<int> roots)
+    {
+        const int Unvisited = 0, Done = int.MaxValue;
+        _netlist = netlist;
+        var (gates, first) = (netlist.Gates, netlist.FirstGate);
+        (_gates, _ends) = (new int[gates.Length], new int[gates.Length]);
+        var index = new int[gates.Length];
         var low = new int[gates.Length];
-        var onStack = new bool[gates.Length];
-        var stack = new Stack<int>();
-        var work = new Stack<(int Gate, int Next)>();
-        var components = new List<int[]>();
-        var counter = 0;
+        var next = new int[gates.Length]; // which input of the gate to follow next
+        var stack = new int[gates.Length];
+        var path = new int[gates.Length]; // from the root to the gate being looked at
+        var (counter, stacked, deep) = (Unvisited, 0, 0);
+
+        foreach (var root in roots)
+        {
+            if (index[root] != Unvisited) continue;
+            Visit(root);
+
+            while (deep > 0)
+            {
+                var gate = path[deep - 1];
+                var (op, a, b, _) = gates[gate];
+                var inputs = op == OpCode.Memory ? netlist.Memories[a].Inputs : null;
+                if (next[gate] < (inputs?.Length ?? 2))
+                {
+                    var input = next[gate]++;
+                    var dependency = (inputs is not null ? inputs[input] : input == 0 ? a : b) - first;
+                    if (dependency < 0) continue;
+                    if (index[dependency] == Unvisited) Visit(dependency);
+                    else low[gate] = Math.Min(low[gate], index[dependency]); // which changes nothing if that one is done
+                    continue;
+                }
+
+                if (--deep > 0) low[path[deep - 1]] = Math.Min(low[path[deep - 1]], low[gate]);
+                if (low[gate] != index[gate]) continue;
+
+                var from = stacked;
+                while (stack[--from] != gate) { }
+                foreach (var member in stack.AsSpan(from, stacked - from))
+                {
+                    index[member] = Done;
+                    _gates[GateCount++] = member;
+                }
+                stacked = from;
+                _ends[Count++] = GateCount;
+            }
+        }
 
         void Visit(int gate)
         {
             index[gate] = low[gate] = ++counter;
-            stack.Push(gate);
-            onStack[gate] = true;
-            work.Push((gate, 0));
+            stack[stacked++] = gate;
+            path[deep++] = gate;
         }
-
-        foreach (var root in roots)
-        {
-            if (index[root] != 0) continue;
-            Visit(root);
-
-            while (work.Count > 0)
-            {
-                var (gate, next) = work.Pop();
-                var memory = gates[gate].Op == OpCode.Memory ? netlist.Memories[gates[gate].A] : null;
-                if (next < (memory?.Inputs.Length ?? 2))
-                {
-                    work.Push((gate, next + 1));
-                    var net = memory is not null ? memory.Inputs[next] : next == 0 ? gates[gate].A : gates[gate].B;
-                    if (net < first) continue;
-                    var dependency = net - first;
-                    if (index[dependency] == 0) Visit(dependency);
-                    else if (onStack[dependency]) low[gate] = Math.Min(low[gate], index[dependency]);
-                    continue;
-                }
-
-                if (work.Count > 0)
-                {
-                    var parent = work.Peek().Gate;
-                    low[parent] = Math.Min(low[parent], low[gate]);
-                }
-                if (low[gate] != index[gate]) continue;
-
-                var component = new List<int>();
-                int member;
-                do
-                {
-                    member = stack.Pop();
-                    onStack[member] = false;
-                    component.Add(member);
-                } while (member != gate);
-                component.Reverse();
-                components.Add([.. component]);
-            }
-        }
-        return components;
     }
 
-    public static bool IsFeedback(Netlist netlist, Gate[] gates, int[] component)
+    public bool IsFeedback(int component)
     {
-        if (component.Length > 1) return true;
-        if (gates[component[0]].Op == OpCode.Memory) return false;
-        var net = netlist.FirstGate + component[0];
-        return gates[component[0]].A == net || gates[component[0]].B == net;
+        var members = this[component];
+        if (members.Length > 1) return true;
+        var gate = _netlist.Gates[members[0]];
+        var net = _netlist.FirstGate + members[0];
+        return gate.Op != OpCode.Memory && (gate.A == net || gate.B == net);
     }
 }

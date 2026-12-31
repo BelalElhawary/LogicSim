@@ -12,6 +12,28 @@ internal sealed class CompiledCommand
     public required Pattern Pattern { get; init; }
     public required string Bits { get; init; } // without spaces
     public int Size => Bits.Length / 8;
+
+    /// <summary>For each hole the bits that are for it, that for the lowest bit of its number first.</summary>
+    public required int[][] Places { get; init; }
+
+    /// <summary>For each hole the numbers that may go in it.</summary>
+    public required (long From, long To)[] Limits { get; init; }
+
+    // The highest bits go first, except that a language can have the lowest byte first.
+    public static int[] PlacesOf(string bits, int hole, bool lowFirst)
+    {
+        var bytes = Enumerable.Range(0, bits.Length).Where(i => bits[i] == 'a' + hole).GroupBy(i => i / 8);
+        return [.. (lowFirst ? bytes : bytes.Reverse()).SelectMany(b => b.Reverse())];
+    }
+
+    public static (long From, long To) LimitsOf(string kind, int places)
+    {
+        var bits = Math.Min(40, places);
+        var (all, half) = ((1L << bits) - 1, 1L << bits - 1);
+        return kind is "signed" or "relative" ? (-half, half - 1)
+            : Pattern.Range(kind) is var (from, to) ? (Math.Max(from, -half), Math.Min(to, all))
+            : (bits < 2 ? 0 : -half, all);
+    }
 }
 
 internal sealed class CompiledRule
@@ -84,6 +106,7 @@ public sealed class Dialect
     internal List<CompiledCommand> Commands { get; } = [];
     internal List<CompiledRule> Statements { get; } = [];
     internal Dictionary<string, Shape> Shapes { get; } = [];
+    private readonly Dictionary<(bool AfterHole, string Sign), Shape[]> _shapes = [];
     internal List<CompiledRule> Leaves { get; } = []; // for a number or a variable on its own
     internal Dictionary<string, (Routine Source, List<SourceLine> Lines)> Routines { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal List<SourceLine> Start { get; }
@@ -113,10 +136,16 @@ public sealed class Dialect
             if (!Lexer.IsName(routine.Name)) Wrong(routine, $"\"{routine.Name}\" cannot be the name of a routine.");
             else if (!Routines.TryAdd(routine.Name, (routine, Template(routine.Code, routine, null)))) Wrong(routine, $"There are two routines called {routine.Name}.");
         }
+        foreach (var signs in Shapes.Values.GroupBy(s => (s.StartsWithHole, s.Sign.Text.ToUpperInvariant())))
+            _shapes.Add(signs.Key, [.. signs]);
         Start = Template(language.Start, null, null);
         End = Template(language.End, null, null);
         Store = Template(language.Store, null, ["address"]);
     }
+
+    /// <summary>The ways to write a calculation that can go on, or start, with this sign.</summary>
+    internal Shape[] ShapesWith(Token sign, bool afterHole) =>
+        sign.Kind is TokenKind.Word or TokenKind.Symbol && _shapes.TryGetValue((afterHole, sign.Text.ToUpperInvariant()), out var shapes) ? shapes : [];
 
     private void Wrong(object? item, string text) => Problems.Add(new LanguageProblem(item, text));
 
@@ -161,7 +190,15 @@ public sealed class Dialect
         if (problem is null && Commands.Find(c => Fixed(c.Bits) == Fixed(bits)) is { } same)
             problem = $"{pattern.Shown} and {same.Pattern.Shown} have the same code.";
         if (problem is not null) Wrong(command, problem);
-        else Commands.Add(new CompiledCommand { Source = command, Pattern = pattern, Bits = bits });
+        else
+        {
+            var places = pattern.Holes.Select((_, i) => CompiledCommand.PlacesOf(bits, i, Language.LowFirst)).ToArray();
+            Commands.Add(new CompiledCommand
+            {
+                Source = command, Pattern = pattern, Bits = bits, Places = places,
+                Limits = [.. pattern.Holes.Select((h, i) => CompiledCommand.LimitsOf(h.Kind, places[i].Length))],
+            });
+        }
         if (pattern.Problem is null) Words(pattern);
 
         static string Fixed(string bits) => string.Concat(bits.Select(b => b is '0' or '1' ? b : 'x'));

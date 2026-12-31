@@ -1,3 +1,4 @@
+using System.Numerics;
 using SkiaSharp;
 using static LogicSim.Editor;
 
@@ -22,6 +23,7 @@ internal abstract class Sheet : IDisposable
 
     protected readonly SKPaint _fill = new() { IsAntialias = true };
     protected readonly SKPaint _stroke = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
+    private readonly Writing _writing = new();
     protected readonly SKFont _font = new(Sans, 13);
     protected readonly SKFont _small = new(Sans, 11);
     protected readonly SKFont _bold = new(SansBold, 11);
@@ -51,7 +53,7 @@ internal abstract class Sheet : IDisposable
     protected void Say(SKCanvas canvas, string text, float x, float y, SKColor color, SKFont? font = null, SKTextAlign align = SKTextAlign.Left)
     {
         _fill.Color = color;
-        canvas.DrawText(text, x, y, align, font ?? _font, _fill);
+        _writing.Draw(canvas, text, new Vector2(x, y), align, font ?? _font, _fill);
     }
 
     protected static string Shortened(string text, float room, SKFont font)

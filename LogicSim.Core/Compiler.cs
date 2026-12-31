@@ -28,15 +28,14 @@ public static class Compiler
         // Only what can be observed is compiled; starting the search there drops dead gates. Memory can be looked into.
         var roots = netlist.Outputs.Concat(probes.Values).Where(n => n >= first).Select(n => n - first)
             .Concat(Enumerable.Range(0, gates.Length).Where(g => gates[g].Op == OpCode.Memory));
-        var components = Graph.Components(netlist, gates,
-            options.Optimize ? roots : Enumerable.Range(0, gates.Length));
+        var graph = new Graph(netlist, options.Optimize ? roots : Enumerable.Range(0, gates.Length));
 
         // Registers are numbered in execution order to keep neighbouring values close in memory.
         var register = new int[netlist.NetCount];
         for (var i = 0; i < first; i++) register[i] = i;
         var count = first;
-        foreach (var component in components)
-            foreach (var gate in component)
+        for (var i = 0; i < graph.Count; i++)
+            foreach (var gate in graph[i])
                 register[first + gate] = count++;
 
         var code = new Instruction[count - first];
@@ -52,16 +51,19 @@ public static class Compiler
                 blocks.Add(new Block { Start = straightStart, Length = position - straightStart });
         }
 
-        foreach (var component in components)
+        for (var i = 0; i < graph.Count; i++)
         {
-            var feedback = Graph.IsFeedback(netlist, gates, component);
+            var component = graph[i];
+            var feedback = graph.IsFeedback(i);
             var memory = !feedback && gates[component[0]].Op == OpCode.Memory;
             if (feedback || memory) CloseStraightBlock();
 
             var start = position;
+            var patient = feedback ? new bool[component.Length] : [];
             foreach (var gate in component)
             {
                 var (op, a, b, index) = gates[gate];
+                if (feedback) patient[position - start] = netlist.Traits[gate].HasFlag(Trait.Patient);
                 if (op == OpCode.Memory)
                 {
                     code[position++] = new Instruction(op, register[first + gate], memories.Count, memories.Count);
@@ -76,8 +78,7 @@ public static class Compiler
             if (memory) blocks.Add(new Block { Start = start, Length = 1, IsMemory = true });
             if (memory) straightStart = position;
             if (!feedback) continue;
-            blocks.Add(FeedbackBlock(code.AsSpan(start, component.Length), start, memories,
-                component.Select(gate => netlist.Traits[gate].HasFlag(Trait.Patient)).ToArray()));
+            blocks.Add(FeedbackBlock(code, start, memories, patient));
             straightStart = position;
         }
         CloseStraightBlock();
@@ -88,35 +89,43 @@ public static class Compiler
             [.. high], [.. memories]);
     }
 
-    private static Block FeedbackBlock(ReadOnlySpan<Instruction> code, int start, List<MemoryPort> memories, bool[] patient)
+    private static Block FeedbackBlock(Instruction[] code, int start, List<MemoryPort> memories, bool[] patient)
     {
-        var local = new Dictionary<int, int>(code.Length);
-        for (var i = 0; i < code.Length; i++) local.Add(code[i].Dst, i);
-
-        var readers = new List<int>[code.Length];
-        for (var i = 0; i < code.Length; i++) readers[i] = [];
-        for (var i = 0; i < code.Length; i++)
-        {
-            if (code[i].Op == OpCode.Memory)
-            {
-                foreach (var input in memories[code[i].A].Inputs.Distinct())
-                    if (local.TryGetValue(input, out var from)) readers[from].Add(i);
-                continue;
-            }
-            if (local.TryGetValue(code[i].A, out var a)) readers[a].Add(i);
-            if (code[i].B != code[i].A && local.TryGetValue(code[i].B, out var b)) readers[b].Add(i);
-        }
-
-        var fanoutStart = new int[code.Length + 1];
-        for (var i = 0; i < code.Length; i++) fanoutStart[i + 1] = fanoutStart[i] + readers[i].Count;
+        // The readers of each instruction are counted first, so that all of them fit in one array, one after the other.
+        var length = patient.Length;
+        var fanoutStart = new int[length + 1];
+        foreach (var (from, _) in Readings(code, start, length, memories)) fanoutStart[from + 1]++;
+        for (var i = 0; i < length; i++) fanoutStart[i + 1] += fanoutStart[i];
+        var fanout = new int[fanoutStart[^1]];
+        var next = fanoutStart.ToArray();
+        foreach (var (from, to) in Readings(code, start, length, memories)) fanout[next[from]++] = to;
 
         return new Block
         {
             Start = start,
-            Length = code.Length,
+            Length = length,
             FanoutStart = fanoutStart,
-            Fanout = readers.SelectMany(r => r).ToArray(),
+            Fanout = fanout,
             Patient = patient.Contains(true) ? patient : null,
         };
+    }
+
+    // Which instruction of a block reads the result of which, counted from the start of the block. Registers are
+    // numbered in the order of the code, so they tell which instruction they are from.
+    private static IEnumerable<(int From, int To)> Readings(Instruction[] code, int start, int length, List<MemoryPort> memories)
+    {
+        var first = code[start].Dst;
+        bool IsInside(int register) => register >= first && register < first + length;
+        for (var i = 0; i < length; i++)
+        {
+            var instruction = code[start + i];
+            if (instruction.Op == OpCode.Memory)
+            {
+                foreach (var input in memories[instruction.A].Inputs.Distinct().Where(IsInside)) yield return (input - first, i);
+                continue;
+            }
+            if (IsInside(instruction.A)) yield return (instruction.A - first, i);
+            if (instruction.B != instruction.A && IsInside(instruction.B)) yield return (instruction.B - first, i);
+        }
     }
 }

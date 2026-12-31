@@ -27,6 +27,31 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
 
     private sealed record Block(IReadOnlyList<SourceLine> Lines, Frame Frame);
 
+    /// <summary>Some of the lines there are, without copying them. The first can be what is left of that line.</summary>
+    private sealed class Stretch : IReadOnlyList<SourceLine>
+    {
+        private readonly IReadOnlyList<SourceLine> _lines;
+        private readonly int _from;
+        private readonly SourceLine? _first;
+
+        private Stretch(IReadOnlyList<SourceLine> lines, int from, int count, SourceLine? first) =>
+            (_lines, _from, Count, _first) = (lines, from, count, first);
+
+        public static Stretch Of(IReadOnlyList<SourceLine> lines, int from, int to, SourceLine? first = null) =>
+            lines is Stretch inside ? new Stretch(inside._lines, inside._from + from, to - from, first ?? (from == 0 ? inside._first : null))
+                : new Stretch(lines, from, to - from, first);
+
+        public int Count { get; }
+        public SourceLine this[int index] => index == 0 && _first is not null ? _first : _lines[_from + index];
+
+        public IEnumerator<SourceLine> GetEnumerator()
+        {
+            for (var i = 0; i < Count; i++) yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     /// <summary>What a line is in the middle of: the program itself, or a rule that is being written out.</summary>
     private sealed class Frame
     {
@@ -193,9 +218,7 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
             if (!label.Shown.StartsWith('@')) frame.Places = frame.Rule is null ? label.Id : frame.Places;
             Define(label.Id, new Symbol(SymbolKind.Label, Align()));
             if (cursor.At + 1 == tokens.Count) return at + 1;
-            var rest = new List<SourceLine> { line with { Tokens = tokens[(cursor.At + 1)..] } };
-            for (var i = at + 1; i < lines.Count; i++) rest.Add(lines[i]);
-            return at + OneLine(rest, 0, frame);
+            return at + OneLine(Stretch.Of(lines, at, lines.Count, line with { Tokens = tokens[(cursor.At + 1)..] }), 0, frame);
         }
         if (Command(line, frame)) return at + 1;
         if (frame.Rule is not null) // a rule can work something out by way of another one
@@ -298,7 +321,7 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
                 }
             if (next.Count > 0)
             {
-                parts.Blocks.Add(Slice(lines, from, i));
+                parts.Blocks.Add(Stretch.Of(lines, from, i));
                 foreach (var (name, node) in holes!) parts.Holes[name] = node;
                 if (next.Find(r => r.Pattern.Parts.Count == part + 1) is { } done)
                 {
@@ -313,13 +336,12 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
             foreach (var rule in rules)
             {
                 if (rule.Pattern.Parts.Count != part + 2 || ElseIf(rule.Pattern, part, tokens) is not (> 0 and var again)) continue;
-                var rest = new List<SourceLine> { lines[i] with { Tokens = tokens[again..] } };
-                for (var j = i + 1; j < lines.Count; j++) rest.Add(lines[j]);
+                var rest = Stretch.Of(lines, i, lines.Count, lines[i] with { Tokens = tokens[again..] });
                 var inner = Opening(rest[0].Tokens, frame).Where(r => r.Pattern.Parts[0][0].Same(rule.Pattern.Parts[0][0])).ToList();
                 if (inner.Count == 0) continue;
                 var end = FindEnd(inner, rest, 0, frame).End;
-                parts.Blocks.Add(Slice(lines, from, i));
-                parts.Blocks.Add(rest[..(end + 1)]);
+                parts.Blocks.Add(Stretch.Of(lines, from, i));
+                parts.Blocks.Add(Stretch.Of(rest, 0, end + 1));
                 _nesting--;
                 return (rule, parts, i + end);
             }
@@ -346,13 +368,6 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
         while (same < middle.Count && same < tokens.Count && middle[same].Kind != TokenKind.Hole && middle[same].Same(tokens[same])) same++;
         var left = middle.Count - same; // such as the bracket that opens the block, which the second one has as well
         return same < tokens.Count && tokens[same].Same(first[0]) && left < first.Count && middle.Skip(same).Zip(first.TakeLast(left)).All(p => p.First.Same(p.Second)) ? same : 0;
-    }
-
-    private static IReadOnlyList<SourceLine> Slice(IReadOnlyList<SourceLine> lines, int from, int to)
-    {
-        var slice = new List<SourceLine>(to - from);
-        for (var i = from; i < to; i++) slice.Add(lines[i]);
-        return slice;
     }
 
     private List<CompiledRule> Opening(List<Token> tokens, Frame frame) =>
@@ -584,9 +599,9 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
         var token = cursor.Now;
         SumNode? best = null;
         var furthest = from;
-        foreach (var shape in dialect.Shapes.Values)
+        foreach (var shape in dialect.ShapesWith(token, left is not null))
         {
-            if (shape.StartsWithHole != left is not null || !shape.Sign.Same(token) || exact && shape.Fold is null || left is not null && shape.Rank < least) continue;
+            if (!shape.Sign.Same(token) || exact && shape.Fold is null || left is not null && shape.Rank < least) continue;
             cursor.At = from;
             var parts = new List<Node>();
             if (left is not null) parts.Add(left);
@@ -763,9 +778,14 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
         foreach (var command in dialect.Commands)
         {
             if (Match(command.Pattern, 0, line.Tokens, frame, true) is not { } found) continue;
-            var numbers = command.Pattern.Holes.Select(h => ValueOf(h, found[h.Name], out _)).ToArray();
-            var fits = Enumerable.Range(0, numbers.Length).All(i => numbers[i] is { } value && !(careful && IsAhead(found[command.Pattern.Holes[i].Name])) &&
-                                                                    Misfit(command, i, value) is null);
+            var numbers = new long?[command.Pattern.Holes.Count];
+            var fits = true;
+            for (var i = 0; i < numbers.Length; i++)
+            {
+                var hole = command.Pattern.Holes[i];
+                numbers[i] = ValueOf(hole, found[hole.Name], out _);
+                fits = fits && numbers[i] is { } value && !(careful && IsAhead(found[hole.Name])) && Misfit(command, i, value) is null;
+            }
             if (fits && (best is null || command.Size < best.Size)) (best, values, holes) = (command, numbers, found);
             if (largest is null || command.Size > largest.Size) (largest, others, large) = (command, numbers, found);
         }
@@ -775,7 +795,8 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
         // Even with a mistake in it the command takes its place, so that everything after it stays where it is.
         Align();
         string? problem = null;
-        var bits = best.Bits.ToCharArray();
+        var bytes = new byte[best.Size];
+        void Set(int bit) => bytes[bit / 8] |= (byte)(0x80 >> bit % 8);
         for (var i = 0; i < values!.Length; i++)
         {
             var hole = best.Pattern.Holes[i];
@@ -785,12 +806,20 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
                 problem ??= why;
             }
             else if (Misfit(best, i, value) is { } misfit) problem ??= misfit;
-            else Fill(bits, (char)('a' + i), hole.Kind == "relative" ? value - Here - best.Size / Unit : value);
+            else
+            {
+                var left = hole.Kind == "relative" ? value - Here - best.Size / Unit : value;
+                foreach (var place in best.Places[i])
+                {
+                    if ((left & 1) != 0) Set(place);
+                    left >>= 1;
+                }
+            }
         }
-        var bytes = new byte[best.Size];
-        if (problem is null)
-            for (var i = 0; i < bits.Length; i++)
-                if (bits[i] == '1') bytes[i / 8] |= (byte)(0x80 >> i % 8);
+        if (problem is not null) Array.Clear(bytes);
+        else
+            for (var i = 0; i < best.Bits.Length; i++)
+                if (best.Bits[i] == '1') Set(i);
         var text = Written(best.Pattern, holes!);
         Steps.Add(new Step(Bytes.Count, bytes, text, _number, best.Source));
         Emit(bytes, frame.Rule is null && _file is null && line.Number > 0 ? line.Text.Trim() : text);
@@ -814,33 +843,10 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
 
     private string? Misfit(CompiledCommand command, int hole, long value)
     {
-        var (from, to) = LimitsOf(command, hole);
+        var (from, to) = command.Limits[hole];
         if (command.Pattern.Holes[hole].Kind == "relative") value -= Here + command.Size / Unit;
         return value > to ? command.Pattern.Holes[hole].Kind == "relative" ? $"This is too far: it is {value} away, and the most is {to}." : $"{value} does not fit: the most here is {to}."
             : value < from ? from == 0 ? $"{value} does not fit: it cannot be below 0 here." : $"{value} does not fit: the least here is {from}." : null;
-    }
-
-    private static (long From, long To) LimitsOf(CompiledCommand command, int hole)
-    {
-        var bits = Math.Min(40, command.Bits.Count(b => b == 'a' + hole));
-        var (all, half) = ((1L << bits) - 1, 1L << bits - 1);
-        var kind = command.Pattern.Holes[hole].Kind;
-        return kind is "signed" or "relative" ? (-half, half - 1)
-            : Pattern.Range(kind) is var (from, to) ? (Math.Max(from, -half), Math.Min(to, all))
-            : (bits < 2 ? 0 : -half, all);
-    }
-
-    // The highest bits go first, except that a language can have the lowest byte first.
-    private void Fill(char[] bits, char letter, long value)
-    {
-        var places = Enumerable.Range(0, bits.Length).Where(i => bits[i] == letter).GroupBy(i => i / 8);
-        if (!_language.LowFirst) places = places.Reverse();
-        foreach (var place in places)
-            foreach (var bit in place.Reverse())
-            {
-                bits[bit] = (value & 1) != 0 ? '1' : '0';
-                value >>= 1;
-            }
     }
 
     private void Emit(ReadOnlySpan<byte> bytes, string source)
@@ -960,7 +966,7 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
                 if (times is < 0 or > 65536) throw Wrong($"It cannot be done {times} times.");
                 var counter = Comma(cursor) ? NameAt(cursor, frame) : null;
                 Ended(cursor);
-                var body = Slice(lines, at + 1, end);
+                var body = Stretch.Of(lines, at + 1, end);
                 for (var i = 0; i < times; i++)
                 {
                     var scope = new Scope($"{++_expansions}", frame.Scope);
@@ -1040,7 +1046,7 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
         {
             var tokens = lines[starts[i]].Tokens;
             if (!tokens[0].Is(".else") && Exact(tokens, 1, frame) == 0) continue;
-            Lines(Slice(lines, starts[i] + 1, starts[i + 1]), frame);
+            Lines(Stretch.Of(lines, starts[i] + 1, starts[i + 1]), frame);
             break;
         }
         return end + 1;
@@ -1055,7 +1061,7 @@ internal sealed class Pass(Dialect dialect, Dictionary<string, Symbol> known, Fu
         var rule = new Rule
         {
             Write = line.Text[line.Tokens[1].From..line.Tokens[^1].To],
-            Becomes = string.Join('\n', Slice(lines, at + 1, end).Select(l => l.Text)),
+            Becomes = string.Join('\n', Stretch.Of(lines, at + 1, end).Select(l => l.Text)),
         };
         var before = dialect.Problems.Count;
         var made = dialect.Compile(rule, dialect.Lexer, out var problem);

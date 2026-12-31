@@ -104,6 +104,7 @@ public sealed partial class Editor
         finally { _routed = false; }
     }
 
+    private readonly Writing _writing = new();
     private bool _unreadable; // so far out that writing on the parts is only specks, and slow ones
 
     private void DrawFrame(SKCanvas canvas)
@@ -152,10 +153,11 @@ public sealed partial class Editor
     {
         // A line that is on is also heavier, for whoever cannot tell the colors apart.
         var thickness = width == 1 ? on ? 2.8f : 1.6f : ThicknessOf(width);
-        DrawLines(canvas, path, color, thickness);
+        using var line = LineOf(path);
+        DrawLine(canvas, line, color, thickness);
         if (width < 8) return;
-        DrawLines(canvas, path, Card, thickness - (width switch { 8 => 4, 64 => 3, _ => 3.5f }));
-        if (width >= 16) DrawLines(canvas, path, color, width switch { 16 => 2, 32 => 4, _ => 6 });
+        DrawLine(canvas, line, Card, thickness - (width switch { 8 => 4, 64 => 3, _ => 3.5f }));
+        if (width >= 16) DrawLine(canvas, line, color, width switch { 16 => 2, 32 => 4, _ => 6 });
     }
 
     /// <summary>The stroke across a bus, with its number of bits, halfway along its longest stretch.</summary>
@@ -176,10 +178,20 @@ public sealed partial class Editor
 
     private void DrawLines(SKCanvas canvas, ReadOnlySpan<Vector2> points, SKColor color, float thickness)
     {
+        using var line = LineOf(points);
+        DrawLine(canvas, line, color, thickness);
+    }
+
+    private static SKPath LineOf(ReadOnlySpan<Vector2> points)
+    {
         using var builder = new SKPathBuilder();
         builder.MoveTo(points[0].X, points[0].Y);
         foreach (var point in points[1..]) builder.LineTo(point.X, point.Y);
-        using var path = builder.Detach();
+        return builder.Detach();
+    }
+
+    private void DrawLine(SKCanvas canvas, SKPath path, SKColor color, float thickness)
+    {
         _stroke.Color = color;
         _stroke.StrokeWidth = thickness;
         canvas.DrawPath(path, _stroke);
@@ -427,7 +439,7 @@ public sealed partial class Editor
             case NodeKind.TextLcd: DrawTextLcd(canvas, node, rect); break;
             case NodeKind.RgbLcd: DrawRgbLcd(canvas, node, rect); break;
             case NodeKind.Buzzer: DrawBuzzer(canvas, node, rect); break;
-            case NodeKind.Pad: DrawPad(canvas, node, rect); break;
+            case NodeKind.Pad: DrawPad(canvas, node); break;
             case NodeKind.Keyboard: DrawKeyboard(canvas, node, rect); break;
             case NodeKind.Switch: DrawSwitch(canvas, node); break;
             case NodeKind.Button: DrawPushButton(canvas, node); break;
@@ -1040,6 +1052,6 @@ public sealed partial class Editor
     {
         if (_unreadable) return;
         _fill.Color = color;
-        canvas.DrawText(text, at.X, at.Y, align, font ?? _font, _fill);
+        _writing.Draw(canvas, text, at, align, font ?? _font, _fill);
     }
 }

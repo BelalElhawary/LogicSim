@@ -2,7 +2,6 @@ using System.Numerics;
 using System.Text.Json;
 using LogicSim.Asm;
 using Silk.NET.Input;
-using SkiaSharp;
 
 namespace LogicSim;
 

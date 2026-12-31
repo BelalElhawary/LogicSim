@@ -40,7 +40,8 @@ public sealed partial class Editor
         return null;
     }
 
-    private static byte[] BytesOf(Node rom) => Convert.FromHexString(rom.Data ?? "");
+    private static byte[] BytesOf(Node rom, int most = int.MaxValue) =>
+        rom.Data is { } hex ? Convert.FromHexString(hex.AsSpan(0, (int)Math.Min(hex.Length, 2L * most))) : [];
 
     private void Fill(Node rom, byte[] bytes)
     {
@@ -99,15 +100,15 @@ public sealed partial class Editor
     // The first bytes, as they are listed in the properties panel.
     private string[] RomNotes(Node rom)
     {
-        var bytes = BytesOf(rom);
+        var length = (rom.Data?.Length ?? 0) / 2;
         var (address, width) = Project.SizeOfMemory(rom);
         var (each, across) = (width / 8, width switch { 8 => 6, 16 => 4, 32 => 2, _ => 1 });
         return
         [
             "Write a program, paste hex,", "or drop a .bin file on the", "window while this is selected.",
             .. each == 1 ? [] : Lines($"Each address holds {each} bytes, the highest first."),
-            bytes.Length == 0 ? "It is empty." : $"{bytes.Length:N0} of {Project.BytesIn(rom):N0} bytes:",
-            .. bytes.Chunk(each).Take(8 * across).Chunk(across).Select((row, i) =>
+            length == 0 ? "It is empty." : $"{length:N0} of {Project.BytesIn(rom):N0} bytes:",
+            .. BytesOf(rom, 8 * across * each).Chunk(each).Chunk(across).Select((row, i) =>
                 $"{(i * across).ToString($"X{address / 4}")}:  {string.Join(' ', row.Select(Convert.ToHexString))}"),
         ];
     }

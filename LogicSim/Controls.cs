@@ -228,7 +228,7 @@ public sealed partial class Editor
 
     // ---- drawing --------------------------------------------------------------------------
 
-    private void DrawPad(SKCanvas canvas, Node node, SKRect rect)
+    private void DrawPad(SKCanvas canvas, Node node)
     {
         _fill.Color = Body;
         canvas.DrawRect(node.X + 31, node.Y + 55, 18, 18, _fill); // the middle of the cross

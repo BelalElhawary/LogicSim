@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace LogicSim.Core;
 
 /// <summary>
@@ -10,7 +12,7 @@ internal sealed class Optimizer
     private readonly Gate[] _gates;
     private readonly int[] _replacement;
     private readonly bool[] _rewritable;
-    private readonly Dictionary<Gate, int> _existing = [];
+    private readonly int[] _existing; // a hash table of the nets whose gates were written, with 0 where there is none
 
     private Optimizer(Netlist netlist)
     {
@@ -19,17 +21,18 @@ internal sealed class Optimizer
         _replacement = new int[netlist.NetCount];
         for (var i = 0; i < _replacement.Length; i++) _replacement[i] = i;
         _rewritable = new bool[netlist.NetCount];
+        _existing = new int[BitOperations.RoundUpToPowerOf2((uint)_gates.Length * 2 + 1)];
     }
 
     public static Netlist Run(Netlist netlist) => new Optimizer(netlist).Run();
 
     private Netlist Run()
     {
-        var all = Enumerable.Range(0, _gates.Length);
-        foreach (var component in Graph.Components(_netlist, _gates, all))
+        var graph = new Graph(_netlist, Enumerable.Range(0, _gates.Length));
+        for (var component = 0; component < graph.Count; component++)
         {
-            var feedback = Graph.IsFeedback(_netlist, _gates, component);
-            foreach (var gate in component)
+            var feedback = graph.IsFeedback(component);
+            foreach (var gate in graph[component])
             {
                 if (_gates[gate].Op == OpCode.Memory) continue;
                 var a = _replacement[_gates[gate].A];
@@ -89,18 +92,14 @@ internal sealed class Optimizer
         if (!TryDefinition(a, out var left) || left.Op != OpCode.Nand) return false;
         if (!TryDefinition(b, out var right) || right.Op != OpCode.Nand) return false;
 
-        foreach (var (m, p) in new[] { (left.A, left.B), (left.B, left.A) })
-        {
-            var q = right.A == m ? right.B : right.B == m ? right.A : -1;
-            if (q < 0 || !TryDefinition(m, out var middle) || middle.Op != OpCode.Nand) continue;
-            if ((middle.A == p && middle.B == q) || (middle.A == q && middle.B == p))
-            {
-                x = p;
-                y = q;
-                return true;
-            }
-        }
-        return false;
+        return TryMiddle(left.A, left.B, right, out x, out y) || TryMiddle(left.B, left.A, right, out x, out y);
+    }
+
+    private bool TryMiddle(int m, int p, Gate right, out int x, out int y)
+    {
+        (x, y) = (p, right.A == m ? right.B : right.A);
+        return (right.A == m || right.B == m) && TryDefinition(m, out var middle) && middle.Op == OpCode.Nand &&
+               (middle.A == x && middle.B == y || middle.A == y && middle.B == x);
     }
 
     private bool IsNotOf(int net, int of) =>
@@ -117,12 +116,14 @@ internal sealed class Optimizer
     private void Emit(int net, OpCode op, int a, int b)
     {
         var gate = new Gate(op, Math.Min(a, b), Math.Max(a, b)); // every op here is commutative
-        if (_existing.TryGetValue(gate, out var same))
-        {
-            Alias(net, same);
-            return;
-        }
-        _existing.Add(gate, net);
+        var place = HashCode.Combine(op, gate.A, gate.B) & _existing.Length - 1;
+        for (; _existing[place] is not 0 and var same; place = place + 1 & _existing.Length - 1)
+            if (_gates[same - _netlist.FirstGate] == gate)
+            {
+                Alias(net, same);
+                return;
+            }
+        _existing[place] = net;
         _gates[net - _netlist.FirstGate] = gate;
         _rewritable[net] = true;
     }
