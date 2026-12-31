@@ -1,0 +1,20 @@
+// What your CPU understands. A byte is the command's code in the top bits
+// and, for some commands, a value in the bottom ones.
+{
+  "valueBits": 4,
+  "romSize": 256,
+
+  // Put in front of every program: your CPU does not run the very first byte properly.
+  "start": [ "NOP" ],
+
+  "commands": {
+    "NOP": { "code": 0 },
+    "LDI": { "code": 1, "value": true },   // A = value
+    "ADD": { "code": 2, "value": true },   // A = A + value
+    "SUB": { "code": 3, "value": true },   // A = A - value
+    "MUL": { "code": 4, "value": true },   // A = A * value
+    "STA": { "code": 5, "value": true },   // RAM[value] = A
+    "LDA": { "code": 6, "value": true },   // A = RAM[value]
+    "OUT": { "code": 7 }                   // show A
+  }
+}

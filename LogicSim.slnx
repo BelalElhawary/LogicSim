@@ -1,3 +1,6 @@
 <Solution>
-  <Project Path="LogicSim.csproj" />
+  <Project Path="LogicSim/LogicSim.csproj" />
+  <Project Path="LogicSim.Asm/LogicSim.Asm.csproj" />
+  <Project Path="LogicSim.Core/LogicSim.Core.csproj" />
+  <Project Path="LogicSim.Tests/LogicSim.Tests.csproj" />
 </Solution>
